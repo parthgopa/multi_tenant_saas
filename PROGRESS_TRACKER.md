@@ -13,7 +13,7 @@ Updated at the end of every phase and after any minor modification or architectu
 | Multi-Tenant MCP Gateway | `/mcp_gateway` | `8011` | Done & Verified |
 | LangGraph AI Agent Orchestrator | `/agent_api` | `8012` | Done & Verified |
 | React Control Plane (UI) | `/frontend` | `5173` | Phase 5B Done (Full 3-Tab UI) |
-| Hosted PostgreSQL + `pgvector` | VPS (`76.13.246.78`) | `5432` | Connected (`ai_mcp_platform`, PG 17.11, `pgvector 0.8.6`) |
+| Hosted PostgreSQL + `pgvector` | External VPS (`<your-vps-ip>`) | `5432` | Connected (`ai_mcp_platform`, PG 17.11, `pgvector 0.8.6`) |
 
 ---
 
