@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+fastmcp
+httpx
+sqlalchemy
+asyncpg
+python-dotenv
+google-genai
+pgvector

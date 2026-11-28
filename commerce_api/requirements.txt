@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+websockets
+sqlalchemy
+asyncpg
+pydantic[email]
+python-dotenv
+PyJWT

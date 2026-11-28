@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+langgraph
+langgraph-checkpoint-postgres
+psycopg[binary,pool]
+langchain-google-genai
+langchain-core
+fastmcp
+httpx
+python-dotenv

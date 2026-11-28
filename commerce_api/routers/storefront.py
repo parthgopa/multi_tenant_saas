@@ -1,0 +1,613 @@
+import uuid
+from collections import defaultdict
+from datetime import datetime
+from decimal import Decimal
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from sqlalchemy import desc, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from auth import (
+    create_customer_token,
+    decode_access_token,
+    get_current_customer,
+    hash_password,
+    verify_password,
+)
+from database import get_db
+from models import Customer, Notification, Order, OrderItem, Payment, Policy, Product, Vendor
+from ws_notifications import create_and_push_notification, notification_hub
+
+router = APIRouter(prefix="/api/store", tags=["Storefront"])
+ws_router = APIRouter(tags=["Notifications WebSocket"])
+
+
+# --- Schemas ---
+
+
+class CustomerRegisterRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=120)
+    email: EmailStr
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class CustomerLoginRequest(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class CustomerProfileResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    full_name: str
+    email: str
+    created_at: datetime
+
+
+class CustomerAuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    customer: CustomerProfileResponse
+
+
+class StoreVendorItem(BaseModel):
+    id: int
+    name: str
+    slug: str
+
+
+class StoreProductItem(BaseModel):
+    id: int
+    vendor_id: int
+    vendor_name: str
+    sku: str
+    name: str
+    description: str
+    category: str
+    price: Decimal
+    stock_quantity: int
+
+
+class CartCheckoutItem(BaseModel):
+    product_id: int
+    quantity: int = Field(..., ge=1)
+
+
+class StoreCheckoutRequest(BaseModel):
+    items: List[CartCheckoutItem] = Field(..., min_length=1)
+    payment_method: str = Field(default="card_dummy", max_length=50)
+    notes: Optional[str] = Field(default=None, max_length=500)
+
+
+class CustomerOrderLineItem(BaseModel):
+    id: int
+    product_id: Optional[int]
+    product_name: str
+    product_sku: str
+    unit_price: Decimal
+    quantity: int
+    line_total: Decimal
+
+
+class CustomerOrderItem(BaseModel):
+    id: int
+    vendor_id: int
+    vendor_name: str
+    quantity: int
+    total_amount: Decimal
+    status: str
+    transaction_id: Optional[str]
+    notes: Optional[str]
+    created_at: datetime
+    items: List[CustomerOrderLineItem] = Field(default_factory=list)
+
+
+class CheckoutResponse(BaseModel):
+    orders: List[CustomerOrderItem]
+    total_charged: Decimal
+    message: str
+
+
+class CustomerRefundResponse(BaseModel):
+    order_id: int
+    status: str
+    refunded_amount: Decimal
+    message: str
+
+
+class StorePolicyItem(BaseModel):
+    id: int
+    vendor_id: int
+    vendor_name: str
+    policy_type: str
+    title: str
+    content: str
+
+
+class NotificationItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    order_id: Optional[int]
+    title: str
+    message: str
+    event_type: str
+    is_read: bool
+    created_at: datetime
+
+
+class NotificationListResponse(BaseModel):
+    unread_count: int
+    notifications: List[NotificationItem]
+
+
+# --- Customer Auth ---
+
+
+@router.post("/auth/register", response_model=CustomerAuthResponse, status_code=status.HTTP_201_CREATED)
+async def register_customer(
+    payload: CustomerRegisterRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    existing = await db.execute(select(Customer).where(Customer.email == payload.email.lower()))
+    if existing.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        )
+
+    customer = Customer(
+        full_name=payload.full_name.strip(),
+        email=payload.email.lower(),
+        hashed_password=hash_password(payload.password),
+    )
+    db.add(customer)
+    await db.commit()
+    await db.refresh(customer)
+
+    token = create_customer_token(customer.id, customer.email, customer.full_name)
+    return CustomerAuthResponse(
+        access_token=token,
+        customer=CustomerProfileResponse.model_validate(customer),
+    )
+
+
+@router.post("/auth/login", response_model=CustomerAuthResponse)
+async def login_customer(
+    payload: CustomerLoginRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(Customer).where(Customer.email == payload.email.lower()))
+    customer = result.scalar_one_or_none()
+    if customer is None or not verify_password(payload.password, customer.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+
+    token = create_customer_token(customer.id, customer.email, customer.full_name)
+    return CustomerAuthResponse(
+        access_token=token,
+        customer=CustomerProfileResponse.model_validate(customer),
+    )
+
+
+@router.get("/auth/me", response_model=CustomerProfileResponse)
+async def get_customer_profile(customer: Customer = Depends(get_current_customer)):
+    return customer
+
+
+# --- Public Storefront Browsing ---
+
+
+@router.get("/vendors", response_model=List[StoreVendorItem])
+async def list_public_vendors(db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(Vendor).order_by(Vendor.id.asc()))
+    vendors = result.scalars().all()
+    return [StoreVendorItem(id=v.id, name=v.name, slug=v.slug) for v in vendors]
+
+
+@router.get("/products", response_model=List[StoreProductItem])
+async def list_storefront_products(
+    vendor_id: Optional[int] = Query(default=None),
+    category: Optional[str] = Query(default=None),
+    q: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = (
+        select(Product)
+        .options(selectinload(Product.vendor))
+        .where(Product.is_active.is_(True))
+        .order_by(Product.id.asc())
+    )
+    if vendor_id is not None:
+        stmt = stmt.where(Product.vendor_id == vendor_id)
+    if category:
+        stmt = stmt.where(Product.category.ilike(category))
+    if q:
+        like_q = f"%{q.strip()}%"
+        stmt = stmt.where(
+            Product.name.ilike(like_q)
+            | Product.description.ilike(like_q)
+            | Product.sku.ilike(like_q)
+            | Product.category.ilike(like_q)
+        )
+
+    result = await db.execute(stmt)
+    products = result.scalars().all()
+    return [
+        StoreProductItem(
+            id=p.id,
+            vendor_id=p.vendor_id,
+            vendor_name=p.vendor.name,
+            sku=p.sku,
+            name=p.name,
+            description=p.description,
+            category=p.category,
+            price=p.price,
+            stock_quantity=p.stock_quantity,
+        )
+        for p in products
+    ]
+
+
+@router.get("/policies", response_model=List[StorePolicyItem])
+async def list_storefront_policies(
+    vendor_id: Optional[int] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = (
+        select(Policy)
+        .options(selectinload(Policy.vendor))
+        .order_by(Policy.vendor_id.asc(), Policy.id.asc())
+    )
+    if vendor_id is not None:
+        stmt = stmt.where(Policy.vendor_id == vendor_id)
+    result = await db.execute(stmt)
+    rows = result.scalars().all()
+    return [
+        StorePolicyItem(
+            id=pol.id,
+            vendor_id=pol.vendor_id,
+            vendor_name=pol.vendor.name,
+            policy_type=pol.policy_type,
+            title=pol.title,
+            content=pol.content,
+        )
+        for pol in rows
+    ]
+
+
+# --- Authenticated Multi-Item Cart Checkout, Order Tracking & Entire-Order Refund ---
+
+
+@router.post("/checkout", response_model=CheckoutResponse, status_code=status.HTTP_201_CREATED)
+async def checkout_cart(
+    payload: StoreCheckoutRequest,
+    customer: Customer = Depends(get_current_customer),
+    db: AsyncSession = Depends(get_db),
+):
+    """Create a single multi-item Order per store (preserving strict vendor isolation),
+    with all cart items from that store stored as OrderItem line items.
+    """
+    # Merge duplicate product_ids if sent in cart
+    qty_by_product: dict[int, int] = defaultdict(int)
+    for item in payload.items:
+        qty_by_product[item.product_id] += item.quantity
+
+    # Validate stock & group items by vendor_id
+    items_by_vendor: dict[int, list[tuple[Product, int]]] = defaultdict(list)
+    for prod_id, qty in qty_by_product.items():
+        res = await db.execute(
+            select(Product)
+            .options(selectinload(Product.vendor))
+            .where(Product.id == prod_id, Product.is_active.is_(True))
+        )
+        product = res.scalar_one_or_none()
+        if product is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Product #{prod_id} is no longer available.",
+            )
+        if product.stock_quantity < qty:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Only {product.stock_quantity} unit(s) left in stock for '{product.name}'.",
+            )
+        items_by_vendor[product.vendor_id].append((product, qty))
+
+    created_orders: List[CustomerOrderItem] = []
+    grand_total = Decimal("0.00")
+    notif_queue: list[tuple[int, str, Decimal, int]] = []
+
+    for vendor_id, vendor_items in items_by_vendor.items():
+        vendor = vendor_items[0][0].vendor
+        order_total = Decimal("0.00")
+        total_units = 0
+
+        for prod, qty in vendor_items:
+            prod.stock_quantity -= qty
+            order_total += (prod.price * qty).quantize(Decimal("0.01"))
+            total_units += qty
+
+        order = Order(
+            vendor_id=vendor_id,
+            product_id=vendor_items[0][0].id,
+            customer_name=customer.full_name,
+            customer_email=customer.email,
+            quantity=total_units,
+            total_amount=order_total,
+            status="paid",
+            notes=payload.notes,
+        )
+        db.add(order)
+        await db.flush()
+
+        line_responses: List[CustomerOrderLineItem] = []
+        for prod, qty in vendor_items:
+            line_total = (prod.price * qty).quantize(Decimal("0.01"))
+            oi = OrderItem(
+                order_id=order.id,
+                vendor_id=vendor_id,
+                product_id=prod.id,
+                product_name=prod.name,
+                product_sku=prod.sku,
+                unit_price=prod.price,
+                quantity=qty,
+                line_total=line_total,
+            )
+            db.add(oi)
+            await db.flush()
+            line_responses.append(
+                CustomerOrderLineItem(
+                    id=oi.id,
+                    product_id=oi.product_id,
+                    product_name=oi.product_name,
+                    product_sku=oi.product_sku,
+                    unit_price=oi.unit_price,
+                    quantity=oi.quantity,
+                    line_total=oi.line_total,
+                )
+            )
+
+        txn_id = f"txn_{uuid.uuid4().hex[:14]}"
+        db.add(
+            Payment(
+                vendor_id=vendor_id,
+                order_id=order.id,
+                transaction_id=txn_id,
+                amount=order_total,
+                currency="USD",
+                payment_method=payload.payment_method,
+                status="succeeded",
+            )
+        )
+
+        vendor.balance = (vendor.balance + order_total).quantize(Decimal("0.01"))
+        grand_total += order_total
+        notif_queue.append((order.id, vendor.name, order_total, len(line_responses)))
+
+        created_orders.append(
+            CustomerOrderItem(
+                id=order.id,
+                vendor_id=vendor_id,
+                vendor_name=vendor.name,
+                quantity=total_units,
+                total_amount=order_total,
+                status=order.status,
+                transaction_id=txn_id,
+                notes=order.notes,
+                created_at=order.created_at or datetime.now(),
+                items=line_responses,
+            )
+        )
+
+    await db.commit()
+
+    # Persist & push WebSocket notifications for each placed order
+    for oid, vname, amt, item_count in notif_queue:
+        await create_and_push_notification(
+            db,
+            customer_email=customer.email,
+            order_id=oid,
+            title=f"Order #{oid} Placed",
+            message=f"Confirmed {item_count} item(s) from {vname} for ${amt:.2f}.",
+            event_type="order_placed",
+        )
+
+    order_word = "order" if len(created_orders) == 1 else "orders"
+    return CheckoutResponse(
+        orders=created_orders,
+        total_charged=grand_total,
+        message=f"Payment confirmed! Placed {len(created_orders)} {order_word} totaling ${grand_total:.2f}.",
+    )
+
+
+@router.get("/orders", response_model=List[CustomerOrderItem])
+async def list_my_customer_orders(
+    customer: Customer = Depends(get_current_customer),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(Order)
+        .options(
+            selectinload(Order.vendor),
+            selectinload(Order.payments),
+            selectinload(Order.items),
+        )
+        .where(Order.customer_email == customer.email)
+        .order_by(Order.id.desc())
+    )
+    orders = result.scalars().all()
+
+    items: List[CustomerOrderItem] = []
+    for o in orders:
+        txn_id = o.payments[0].transaction_id if o.payments else None
+        line_items = [
+            CustomerOrderLineItem(
+                id=li.id,
+                product_id=li.product_id,
+                product_name=li.product_name,
+                product_sku=li.product_sku,
+                unit_price=li.unit_price,
+                quantity=li.quantity,
+                line_total=li.line_total,
+            )
+            for li in o.items
+        ]
+        items.append(
+            CustomerOrderItem(
+                id=o.id,
+                vendor_id=o.vendor_id,
+                vendor_name=o.vendor.name if o.vendor else "Store",
+                quantity=o.quantity,
+                total_amount=o.total_amount,
+                status=o.status,
+                transaction_id=txn_id,
+                notes=o.notes,
+                created_at=o.created_at,
+                items=line_items,
+            )
+        )
+    return items
+
+
+@router.post("/orders/{id}/refund", response_model=CustomerRefundResponse)
+async def customer_refund_my_order(
+    id: int,
+    customer: Customer = Depends(get_current_customer),
+    db: AsyncSession = Depends(get_db),
+):
+    """Refund an ENTIRE eligible order belonging strictly to the signed-in shopper."""
+    result = await db.execute(
+        select(Order)
+        .options(
+            selectinload(Order.vendor),
+            selectinload(Order.payments),
+            selectinload(Order.items),
+        )
+        .where(Order.id == id, Order.customer_email == customer.email)
+    )
+    order = result.scalar_one_or_none()
+    if order is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Order #{id} was not found in your account.",
+        )
+    if order.status == "refunded":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Order #{id} has already been refunded.",
+        )
+    if order.status not in ("paid", "shipped", "delivered"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Order #{id} cannot be refunded in status '{order.status}'.",
+        )
+
+    order.status = "refunded"
+    for pmt in order.payments:
+        if pmt.status == "succeeded":
+            pmt.status = "refunded"
+
+    if order.vendor is not None:
+        order.vendor.balance = (order.vendor.balance - order.total_amount).quantize(Decimal("0.01"))
+
+    # Restore stock for EVERY line item in the order
+    if order.items:
+        for li in order.items:
+            if li.product_id is not None:
+                prod_res = await db.execute(select(Product).where(Product.id == li.product_id))
+                prod = prod_res.scalar_one_or_none()
+                if prod is not None:
+                    prod.stock_quantity += li.quantity
+    elif order.product_id is not None:
+        prod_res = await db.execute(select(Product).where(Product.id == order.product_id))
+        prod = prod_res.scalar_one_or_none()
+        if prod is not None:
+            prod.stock_quantity += order.quantity
+
+    await db.commit()
+
+    await create_and_push_notification(
+        db,
+        customer_email=customer.email,
+        order_id=order.id,
+        title=f"Order #{order.id} Refunded",
+        message=f"Full refund of ${order.total_amount:.2f} for your entire Order #{order.id} has been processed.",
+        event_type="order_refunded",
+    )
+
+    return CustomerRefundResponse(
+        order_id=order.id,
+        status="refunded",
+        refunded_amount=order.total_amount,
+        message=f"Full refund of ${order.total_amount:.2f} for entire Order #{order.id} has been processed.",
+    )
+
+
+# --- Customer Notifications REST + Live WebSocket ---
+
+
+@router.get("/notifications", response_model=NotificationListResponse)
+async def list_customer_notifications(
+    customer: Customer = Depends(get_current_customer),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(Notification)
+        .where(Notification.customer_email == customer.email)
+        .order_by(desc(Notification.id))
+        .limit(30)
+    )
+    rows = list(result.scalars().all())
+    unread = sum(1 for r in rows if not r.is_read)
+    return NotificationListResponse(
+        unread_count=unread,
+        notifications=[NotificationItem.model_validate(r) for r in rows],
+    )
+
+
+@router.post("/notifications/read-all")
+async def mark_all_notifications_read(
+    customer: Customer = Depends(get_current_customer),
+    db: AsyncSession = Depends(get_db),
+):
+    await db.execute(
+        update(Notification)
+        .where(
+            Notification.customer_email == customer.email,
+            Notification.is_read.is_(False),
+        )
+        .values(is_read=True)
+    )
+    await db.commit()
+    return {"ok": True}
+
+
+@ws_router.websocket("/ws/notifications")
+async def customer_notifications_ws(websocket: WebSocket, token: str = Query(...)):
+    """Real-time WebSocket stream for authenticated shopper order & status notifications."""
+    try:
+        payload = decode_access_token(token)
+        if payload.get("role") != "customer" or not payload.get("email"):
+            await websocket.close(code=4401)
+            return
+        email = str(payload["email"]).lower()
+    except Exception:
+        await websocket.close(code=4401)
+        return
+
+    await notification_hub.connect(email, websocket)
+    try:
+        while True:
+            # Keep-alive listener (handles client ping/text cleanly)
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        notification_hub.disconnect(email, websocket)
+    except Exception:
+        notification_hub.disconnect(email, websocket)

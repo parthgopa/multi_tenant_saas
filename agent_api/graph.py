@@ -1,0 +1,328 @@
+import os
+from pathlib import Path
+from typing import Annotated, Any, Literal, Optional, TypedDict
+
+from dotenv import load_dotenv
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
+from psycopg_pool import AsyncConnectionPool
+
+from guardrails import (
+    SYSTEM_PROMPT,
+    check_input_safety,
+    sanitize_output_pii,
+    wrap_untrusted_tool_output,
+)
+from mcp_client import call_mcp_tool, fetch_mcp_tools
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+
+# Global runtime handles initialized during FastAPI lifespan
+_db_pool: Optional[AsyncConnectionPool] = None
+_checkpointer: Optional[AsyncPostgresSaver] = None
+_compiled_graph = None
+_cached_write_tools: set[str] = set()
+
+
+class AgentState(TypedDict):
+    messages: Annotated[list[BaseMessage], add_messages]
+    vendor_id: int
+    mcp_api_key: str
+
+
+def _get_psycopg_url() -> str:
+    raw_url = os.getenv("DATABASE_URL")
+    if not raw_url:
+        raise RuntimeError("DATABASE_URL is not set in .env")
+    if raw_url.startswith("postgresql+asyncpg://"):
+        return raw_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+    if raw_url.startswith("postgres://"):
+        return raw_url.replace("postgres://", "postgresql://", 1)
+    return raw_url
+
+
+def _get_llm() -> ChatGoogleGenerativeAI:
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is not set in .env")
+    return ChatGoogleGenerativeAI(
+        model=GEMINI_MODEL,
+        google_api_key=api_key,
+        temperature=0,
+    )
+
+
+def _extract_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and "text" in item:
+                parts.append(str(item["text"]))
+        return "\n".join(parts).strip()
+    return str(content)
+
+
+async def _agent_node(state: AgentState) -> dict[str, Any]:
+    """Call Gemini 2.5 Flash with all dynamically discovered MCP tools bound."""
+    global _cached_write_tools
+    tool_defs, write_tools = await fetch_mcp_tools(state["mcp_api_key"])
+    _cached_write_tools = write_tools
+
+    llm = _get_llm().bind_tools(tool_defs)
+    messages = [SystemMessage(content=SYSTEM_PROMPT)] + list(state["messages"])
+    response = await llm.ainvoke(messages)
+    return {"messages": [response]}
+
+
+async def _execute_tool_calls(state: AgentState) -> dict[str, Any]:
+    """Execute pending MCP tool calls via /mcp_gateway and wrap outputs in <untrusted_data>."""
+    last_msg = state["messages"][-1]
+    tool_messages: list[ToolMessage] = []
+
+    if isinstance(last_msg, AIMessage) and last_msg.tool_calls:
+        for tc in last_msg.tool_calls:
+            tool_name = tc["name"]
+            tool_args = tc.get("args", {}) or {}
+            raw_result = await call_mcp_tool(state["mcp_api_key"], tool_name, tool_args)
+            wrapped_result = wrap_untrusted_tool_output(tool_name, raw_result)
+            tool_messages.append(
+                ToolMessage(
+                    content=wrapped_result,
+                    tool_call_id=tc["id"],
+                    name=tool_name,
+                )
+            )
+    return {"messages": tool_messages}
+
+
+def _route_after_agent(state: AgentState) -> Literal["read_tools", "write_tools", "__end__"]:
+    """Route READ tools to auto-execution and WRITE tools to the HITL interrupt node."""
+    last_msg = state["messages"][-1]
+    if not isinstance(last_msg, AIMessage) or not last_msg.tool_calls:
+        return "__end__"
+
+    for tc in last_msg.tool_calls:
+        if tc["name"] in _cached_write_tools:
+            return "write_tools"
+    return "read_tools"
+
+
+async def init_agent_graph() -> None:
+    """Initialize AsyncPostgresSaver and compile the LangGraph state machine with HITL interrupt."""
+    global _db_pool, _checkpointer, _compiled_graph
+
+    psycopg_url = _get_psycopg_url()
+    _db_pool = AsyncConnectionPool(
+        conninfo=psycopg_url,
+        max_size=10,
+        open=False,
+        kwargs={"autocommit": True, "prepare_threshold": 0},
+    )
+    await _db_pool.open()
+
+    _checkpointer = AsyncPostgresSaver(_db_pool)
+    await _checkpointer.setup()
+
+    builder = StateGraph(AgentState)
+    builder.add_node("agent", _agent_node)
+    builder.add_node("read_tools", _execute_tool_calls)
+    builder.add_node("write_tools", _execute_tool_calls)
+
+    builder.add_edge(START, "agent")
+    builder.add_conditional_edges(
+        "agent",
+        _route_after_agent,
+        {
+            "read_tools": "read_tools",
+            "write_tools": "write_tools",
+            "__end__": END,
+        },
+    )
+    builder.add_edge("read_tools", "agent")
+    builder.add_edge("write_tools", "agent")
+
+    # HITL Checkpoint: ALWAYS pause before executing any write tool!
+    _compiled_graph = builder.compile(
+        checkpointer=_checkpointer,
+        interrupt_before=["write_tools"],
+    )
+    print(f"[Agent API] LangGraph compiled with AsyncPostgresSaver & HITL interrupt ({GEMINI_MODEL}).")
+
+
+async def close_agent_graph() -> None:
+    global _db_pool
+    if _db_pool is not None:
+        await _db_pool.close()
+        _db_pool = None
+
+
+def _build_response_from_snapshot(thread_id: str, snapshot) -> dict[str, Any]:
+    values = snapshot.values or {}
+    messages: list[BaseMessage] = values.get("messages", [])
+    next_nodes = list(snapshot.next or [])
+
+    # Build a concise tool execution trace from the conversation
+    tool_trace: list[dict[str, Any]] = []
+    for msg in messages:
+        if isinstance(msg, AIMessage) and msg.tool_calls:
+            for tc in msg.tool_calls:
+                tool_trace.append(
+                    {
+                        "tool_call_id": tc["id"],
+                        "tool_name": tc["name"],
+                        "arguments": tc.get("args", {}),
+                    }
+                )
+
+    # Check if paused at the HITL interrupt before write_tools
+    if "write_tools" in next_nodes:
+        pending_actions = []
+        if messages and isinstance(messages[-1], AIMessage) and messages[-1].tool_calls:
+            for tc in messages[-1].tool_calls:
+                pending_actions.append(
+                    {
+                        "tool_call_id": tc["id"],
+                        "tool_name": tc["name"],
+                        "arguments": tc.get("args", {}),
+                    }
+                )
+        return {
+            "thread_id": thread_id,
+            "status": "awaiting_approval",
+            "response": (
+                "This action requires your approval before updating store records. "
+                "Please review the details and approve or decline."
+            ),
+            "pending_actions": pending_actions,
+            "tool_trace": tool_trace,
+        }
+
+    # Completed turn: extract final assistant text
+    final_text = ""
+    for msg in reversed(messages):
+        if isinstance(msg, AIMessage) and not msg.tool_calls:
+            final_text = sanitize_output_pii(_extract_text(msg.content))
+            break
+
+    return {
+        "thread_id": thread_id,
+        "status": "completed",
+        "response": final_text,
+        "pending_actions": [],
+        "tool_trace": tool_trace,
+    }
+
+
+async def run_agent_turn(
+    *,
+    thread_id: str,
+    vendor_id: int,
+    mcp_api_key: str,
+    user_message: str,
+) -> dict[str, Any]:
+    if _compiled_graph is None:
+        raise RuntimeError("Agent graph is not initialized.")
+
+    is_safe, block_reason = check_input_safety(user_message)
+    if not is_safe:
+        return {
+            "thread_id": thread_id,
+            "status": "blocked",
+            "response": block_reason,
+            "pending_actions": [],
+            "tool_trace": [],
+        }
+
+    config = {"configurable": {"thread_id": thread_id}}
+    await _compiled_graph.ainvoke(
+        {
+            "messages": [HumanMessage(content=user_message)],
+            "vendor_id": vendor_id,
+            "mcp_api_key": mcp_api_key,
+        },
+        config=config,
+    )
+    snapshot = await _compiled_graph.aget_state(config)
+    return _build_response_from_snapshot(thread_id, snapshot)
+
+
+async def resume_agent_approval(
+    *,
+    thread_id: str,
+    approved: bool,
+    reason: Optional[str] = None,
+) -> dict[str, Any]:
+    if _compiled_graph is None:
+        raise RuntimeError("Agent graph is not initialized.")
+
+    config = {"configurable": {"thread_id": thread_id}}
+    snapshot = await _compiled_graph.aget_state(config)
+
+    if not snapshot.next or "write_tools" not in snapshot.next:
+        return {
+            "thread_id": thread_id,
+            "status": "no_pending_approval",
+            "response": f"Thread '{thread_id}' is not currently waiting for approval.",
+            "pending_actions": [],
+            "tool_trace": [],
+        }
+
+    if approved:
+        # Resume directly into write_tools -> executes via MCP Gateway -> returns to agent
+        await _compiled_graph.ainvoke(None, config=config)
+        final_snapshot = await _compiled_graph.aget_state(config)
+        return _build_response_from_snapshot(thread_id, final_snapshot)
+
+    # Rejected: inject rejection ToolMessage(s) as if write_tools ran, without executing the write
+    last_msg = snapshot.values["messages"][-1]
+    rejection_note = reason or "Rejected by human operator."
+    rejection_messages = [
+        ToolMessage(
+            content=f"HUMAN APPROVAL REJECTED: {rejection_note}. Do NOT retry this write action.",
+            tool_call_id=tc["id"],
+            name=tc["name"],
+        )
+        for tc in last_msg.tool_calls
+    ]
+    await _compiled_graph.aupdate_state(
+        config,
+        {"messages": rejection_messages},
+        as_node="write_tools",
+    )
+    await _compiled_graph.ainvoke(None, config=config)
+    final_snapshot = await _compiled_graph.aget_state(config)
+    result = _build_response_from_snapshot(thread_id, final_snapshot)
+    result["status"] = "rejected"
+    return result
+
+
+async def get_thread_state(thread_id: str) -> dict[str, Any]:
+    if _compiled_graph is None:
+        raise RuntimeError("Agent graph is not initialized.")
+    config = {"configurable": {"thread_id": thread_id}}
+    snapshot = await _compiled_graph.aget_state(config)
+    if not snapshot.values:
+        return {"thread_id": thread_id, "status": "not_found", "messages": [], "pending_actions": []}
+
+    result = _build_response_from_snapshot(thread_id, snapshot)
+    serialized_messages = []
+    for msg in snapshot.values.get("messages", []):
+        role = msg.__class__.__name__.replace("Message", "").lower()
+        serialized_messages.append(
+            {
+                "role": role,
+                "content": _extract_text(msg.content),
+                "tool_calls": getattr(msg, "tool_calls", None) or [],
+            }
+        )
+    result["messages"] = serialized_messages
+    return result
