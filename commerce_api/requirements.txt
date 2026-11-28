@@ -1,7 +1,8 @@
 fastapi
 uvicorn[standard]
 websockets
-sqlalchemy
+sqlalchemy[asyncio]
+greenlet
 asyncpg
 pydantic[email]
 python-dotenv

@@ -10,7 +10,7 @@ from sqlalchemy.orm import DeclarativeBase
 # Load .env from project root
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
-DATABASE_URL = os.getenv("DATABASE_URL")
+DATABASE_URL = (os.getenv("DATABASE_URL") or "").strip()
 if not DATABASE_URL:
     raise RuntimeError("DATABASE_URL is not set in .env")
 

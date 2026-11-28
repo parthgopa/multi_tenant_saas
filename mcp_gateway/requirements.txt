@@ -2,7 +2,8 @@ fastapi
 uvicorn[standard]
 fastmcp
 httpx
-sqlalchemy
+sqlalchemy[asyncio]
+greenlet
 asyncpg
 python-dotenv
 google-genai
