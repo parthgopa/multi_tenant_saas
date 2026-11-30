@@ -4,6 +4,7 @@ from typing import Annotated, Any, Literal, Optional, TypedDict
 
 from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import END, START, StateGraph
@@ -17,6 +18,7 @@ from guardrails import (
     wrap_untrusted_tool_output,
 )
 from mcp_client import call_mcp_tool, fetch_mcp_tools
+from observability import build_langfuse_config, trace_observation
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
@@ -71,7 +73,7 @@ def _extract_text(content: Any) -> str:
     return str(content)
 
 
-async def _agent_node(state: AgentState) -> dict[str, Any]:
+async def _agent_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
     """Call Gemini 2.5 Flash with all dynamically discovered MCP tools bound."""
     global _cached_write_tools
     tool_defs, write_tools = await fetch_mcp_tools(state["mcp_api_key"])
@@ -79,7 +81,7 @@ async def _agent_node(state: AgentState) -> dict[str, Any]:
 
     llm = _get_llm().bind_tools(tool_defs)
     messages = [SystemMessage(content=SYSTEM_PROMPT)] + list(state["messages"])
-    response = await llm.ainvoke(messages)
+    response = await llm.ainvoke(messages, config=config)
     return {"messages": [response]}
 
 
@@ -92,7 +94,14 @@ async def _execute_tool_calls(state: AgentState) -> dict[str, Any]:
         for tc in last_msg.tool_calls:
             tool_name = tc["name"]
             tool_args = tc.get("args", {}) or {}
-            raw_result = await call_mcp_tool(state["mcp_api_key"], tool_name, tool_args)
+            with trace_observation(
+                f"mcp:{tool_name}",
+                as_type="tool",
+                input_data=tool_args,
+                metadata={"vendor_id": state["vendor_id"], "mcp_tool": tool_name},
+            ) as span:
+                raw_result = await call_mcp_tool(state["mcp_api_key"], tool_name, tool_args)
+                span.update(output=raw_result)
             wrapped_result = wrap_untrusted_tool_output(tool_name, raw_result)
             tool_messages.append(
                 ToolMessage(
@@ -242,7 +251,13 @@ async def run_agent_turn(
             "tool_trace": [],
         }
 
-    config = {"configurable": {"thread_id": thread_id}}
+    config = build_langfuse_config(
+        thread_id=thread_id,
+        session_id=thread_id,
+        user_id=f"vendor_{vendor_id}",
+        role_tag="vendor-copilot",
+        extra_metadata={"vendor_id": vendor_id, "action": "chat"},
+    )
     await _compiled_graph.ainvoke(
         {
             "messages": [HumanMessage(content=user_message)],
@@ -251,7 +266,7 @@ async def run_agent_turn(
         },
         config=config,
     )
-    snapshot = await _compiled_graph.aget_state(config)
+    snapshot = await _compiled_graph.aget_state({"configurable": {"thread_id": thread_id}})
     return _build_response_from_snapshot(thread_id, snapshot)
 
 
@@ -264,8 +279,8 @@ async def resume_agent_approval(
     if _compiled_graph is None:
         raise RuntimeError("Agent graph is not initialized.")
 
-    config = {"configurable": {"thread_id": thread_id}}
-    snapshot = await _compiled_graph.aget_state(config)
+    base_config = {"configurable": {"thread_id": thread_id}}
+    snapshot = await _compiled_graph.aget_state(base_config)
 
     if not snapshot.next or "write_tools" not in snapshot.next:
         return {
@@ -276,10 +291,22 @@ async def resume_agent_approval(
             "tool_trace": [],
         }
 
+    vendor_id = snapshot.values.get("vendor_id", "unknown")
+    traced_config = build_langfuse_config(
+        thread_id=thread_id,
+        session_id=thread_id,
+        user_id=f"vendor_{vendor_id}",
+        role_tag="vendor-copilot",
+        extra_metadata={
+            "vendor_id": vendor_id,
+            "action": "hitl_approve" if approved else "hitl_reject",
+        },
+    )
+
     if approved:
         # Resume directly into write_tools -> executes via MCP Gateway -> returns to agent
-        await _compiled_graph.ainvoke(None, config=config)
-        final_snapshot = await _compiled_graph.aget_state(config)
+        await _compiled_graph.ainvoke(None, config=traced_config)
+        final_snapshot = await _compiled_graph.aget_state(base_config)
         return _build_response_from_snapshot(thread_id, final_snapshot)
 
     # Rejected: inject rejection ToolMessage(s) as if write_tools ran, without executing the write
@@ -294,12 +321,12 @@ async def resume_agent_approval(
         for tc in last_msg.tool_calls
     ]
     await _compiled_graph.aupdate_state(
-        config,
+        base_config,
         {"messages": rejection_messages},
         as_node="write_tools",
     )
-    await _compiled_graph.ainvoke(None, config=config)
-    final_snapshot = await _compiled_graph.aget_state(config)
+    await _compiled_graph.ainvoke(None, config=traced_config)
+    final_snapshot = await _compiled_graph.aget_state(base_config)
     result = _build_response_from_snapshot(thread_id, final_snapshot)
     result["status"] = "rejected"
     return result

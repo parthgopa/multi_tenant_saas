@@ -8,3 +8,4 @@ langchain-core
 fastmcp
 httpx
 python-dotenv
+langfuse

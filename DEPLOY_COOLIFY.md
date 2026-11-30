@@ -45,6 +45,10 @@ git push -u origin main
      *(Tip: if your PostgreSQL container is on the same Coolify Docker network, you can also use its Coolify internal hostname instead of the public IP!)*
    - `GEMINI_API_KEY` = `<your-gemini-api-key>`
    - `JWT_SECRET` = `<a-strong-random-32-char-secret>`
+   - *(Optional — Langfuse Observability)*:
+     - `LANGFUSE_PUBLIC_KEY` = `<your-pk-lf-key>`
+     - `LANGFUSE_SECRET_KEY` = `<your-sk-lf-key>`
+     - `LANGFUSE_HOST` = `https://langfuse.merishiksha.com`
 5. Under **Services → `frontend` → Domains**:
    - Assign your domain (e.g., `https://market.yourdomain.com`) — Coolify routes HTTPS traffic to `frontend:80` automatically.
    - *(Note: If you use a Coolify domain, you can remove or ignore the `ports: "8080:80"` mapping, or leave `APP_PORT=8080` if you also want direct IP access at `http://<your-vps-ip>:8080`.)*

@@ -43,6 +43,10 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY}
       COMMERCE_API_URL: http://commerce_api:8010
       MCP_GATEWAY_URL: http://mcp_gateway:8011/mcp
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-https://langfuse.merishiksha.com}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-https://langfuse.merishiksha.com}
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://127.0.0.1:8012/health"]
       interval: 10s

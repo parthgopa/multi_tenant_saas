@@ -15,6 +15,7 @@ from guardrails import (
     sanitize_output_pii,
     wrap_untrusted_tool_output,
 )
+from observability import build_langfuse_config, trace_observation
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
@@ -92,6 +93,10 @@ class HistoryTurn(BaseModel):
 class CustomerChatRequest(BaseModel):
     message: str = Field(..., min_length=1)
     history: List[HistoryTurn] = Field(default_factory=list)
+    session_id: Optional[str] = Field(
+        default=None,
+        description="Optional session ID for grouping multi-turn shopper chats in Langfuse.",
+    )
 
 
 class CustomerChatResponse(BaseModel):
@@ -199,33 +204,63 @@ async def customer_support_chat(
             messages.append(AIMessage(content=turn.content))
     messages.append(HumanMessage(content=payload.message))
 
-    actions_taken: list[str] = []
-    # Up to 4 tool-call hops
-    for _ in range(4):
-        ai_msg = await llm.ainvoke(messages)
-        messages.append(ai_msg)
-        if not ai_msg.tool_calls:
-            return CustomerChatResponse(
-                status="completed",
-                response=sanitize_output_pii(_extract_text(ai_msg.content)),
-                actions_taken=actions_taken,
-            )
-
-        for tc in ai_msg.tool_calls:
-            tname = tc["name"]
-            targs = tc.get("args", {}) or {}
-            actions_taken.append(tname)
-            raw = await _run_customer_tool(tname, targs, authorization)
-            messages.append(
-                ToolMessage(
-                    content=wrap_untrusted_tool_output(tname, raw),
-                    tool_call_id=tc["id"],
-                    name=tname,
-                )
-            )
-
-    return CustomerChatResponse(
-        status="completed",
-        response="I've checked your account details. Let me know if you need anything else!",
-        actions_taken=actions_taken,
+    customer_id = customer_profile["id"]
+    session_id = payload.session_id or f"customer_{customer_id}_support"
+    user_id = f"customer_{customer_id}"
+    run_config = build_langfuse_config(
+        session_id=session_id,
+        user_id=user_id,
+        role_tag="customer-support",
+        extra_metadata={"customer_email": customer_profile["email"]},
     )
+
+    actions_taken: list[str] = []
+    # Up to 4 tool-call hops, wrapped in a single Langfuse root span when enabled
+    with trace_observation(
+        "customer-support-chat",
+        as_type="span",
+        input_data={"message": payload.message, "customer_id": customer_id},
+        session_id=session_id,
+        user_id=user_id,
+        tags=["novamarket", "langgraph-mcp", "customer-support"],
+        metadata={"customer_email": customer_profile["email"]},
+    ) as root_span:
+        for _ in range(4):
+            ai_msg = await llm.ainvoke(messages, config=run_config)
+            messages.append(ai_msg)
+            if not ai_msg.tool_calls:
+                final_reply = sanitize_output_pii(_extract_text(ai_msg.content))
+                root_span.update(output={"response": final_reply, "actions_taken": actions_taken})
+                return CustomerChatResponse(
+                    status="completed",
+                    response=final_reply,
+                    actions_taken=actions_taken,
+                )
+
+            for tc in ai_msg.tool_calls:
+                tname = tc["name"]
+                targs = tc.get("args", {}) or {}
+                actions_taken.append(tname)
+                with trace_observation(
+                    f"customer_tool:{tname}",
+                    as_type="tool",
+                    input_data=targs,
+                    metadata={"customer_id": customer_id, "tool_name": tname},
+                ) as tool_span:
+                    raw = await _run_customer_tool(tname, targs, authorization)
+                    tool_span.update(output=raw)
+                messages.append(
+                    ToolMessage(
+                        content=wrap_untrusted_tool_output(tname, raw),
+                        tool_call_id=tc["id"],
+                        name=tname,
+                    )
+                )
+
+        fallback_reply = "I've checked your account details. Let me know if you need anything else!"
+        root_span.update(output={"response": fallback_reply, "actions_taken": actions_taken})
+        return CustomerChatResponse(
+            status="completed",
+            response=fallback_reply,
+            actions_taken=actions_taken,
+        )

@@ -5,13 +5,16 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from graph import close_agent_graph, init_agent_graph
+from observability import flush_langfuse, init_langfuse
 from routers import chat, customer_chat
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    init_langfuse()
     await init_agent_graph()
     yield
+    flush_langfuse()
     await close_agent_graph()
 
 
