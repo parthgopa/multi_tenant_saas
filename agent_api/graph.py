@@ -85,6 +85,9 @@ async def _agent_node(state: AgentState, config: RunnableConfig) -> dict[str, An
     return {"messages": [response]}
 
 
+RETRIEVER_TOOLS = {"search_vendor_knowledge", "discover_relevant_tools"}
+
+
 async def _execute_tool_calls(state: AgentState) -> dict[str, Any]:
     """Execute pending MCP tool calls via /mcp_gateway and wrap outputs in <untrusted_data>."""
     last_msg = state["messages"][-1]
@@ -94,9 +97,10 @@ async def _execute_tool_calls(state: AgentState) -> dict[str, Any]:
         for tc in last_msg.tool_calls:
             tool_name = tc["name"]
             tool_args = tc.get("args", {}) or {}
+            obs_type = "retriever" if tool_name in RETRIEVER_TOOLS else "tool"
             with trace_observation(
                 f"mcp:{tool_name}",
-                as_type="tool",
+                as_type=obs_type,
                 input_data=tool_args,
                 metadata={"vendor_id": state["vendor_id"], "mcp_tool": tool_name},
             ) as span:
@@ -241,33 +245,61 @@ async def run_agent_turn(
     if _compiled_graph is None:
         raise RuntimeError("Agent graph is not initialized.")
 
-    is_safe, block_reason = check_input_safety(user_message)
-    if not is_safe:
-        return {
-            "thread_id": thread_id,
-            "status": "blocked",
-            "response": block_reason,
-            "pending_actions": [],
-            "tool_trace": [],
-        }
+    user_id = f"vendor_{vendor_id}"
+    tags = ["novamarket", "langgraph-mcp", "vendor-copilot"]
 
-    config = build_langfuse_config(
-        thread_id=thread_id,
+    with trace_observation(
+        "vendor-copilot-chat",
+        as_type="agent",
+        input_data=user_message,
         session_id=thread_id,
-        user_id=f"vendor_{vendor_id}",
-        role_tag="vendor-copilot",
-        extra_metadata={"vendor_id": vendor_id, "action": "chat"},
-    )
-    await _compiled_graph.ainvoke(
-        {
-            "messages": [HumanMessage(content=user_message)],
-            "vendor_id": vendor_id,
-            "mcp_api_key": mcp_api_key,
-        },
-        config=config,
-    )
-    snapshot = await _compiled_graph.aget_state({"configurable": {"thread_id": thread_id}})
-    return _build_response_from_snapshot(thread_id, snapshot)
+        user_id=user_id,
+        tags=tags,
+        metadata={"vendor_id": vendor_id, "action": "chat"},
+    ) as root_span:
+        with trace_observation(
+            "input-safety-guardrail",
+            as_type="guardrail",
+            input_data=user_message,
+        ) as guard_span:
+            is_safe, block_reason = check_input_safety(user_message)
+            guard_span.update(output={"safe": is_safe, "reason": block_reason})
+
+        if not is_safe:
+            root_span.update(output=block_reason, metadata={"status": "blocked"})
+            return {
+                "thread_id": thread_id,
+                "status": "blocked",
+                "response": block_reason,
+                "pending_actions": [],
+                "tool_trace": [],
+            }
+
+        config = build_langfuse_config(
+            thread_id=thread_id,
+            session_id=thread_id,
+            user_id=user_id,
+            role_tag="vendor-copilot",
+            extra_metadata={"vendor_id": vendor_id, "action": "chat"},
+        )
+        await _compiled_graph.ainvoke(
+            {
+                "messages": [HumanMessage(content=user_message)],
+                "vendor_id": vendor_id,
+                "mcp_api_key": mcp_api_key,
+            },
+            config=config,
+        )
+        snapshot = await _compiled_graph.aget_state({"configurable": {"thread_id": thread_id}})
+        result = _build_response_from_snapshot(thread_id, snapshot)
+        root_span.update(
+            output=result["response"],
+            metadata={
+                "status": result["status"],
+                "pending_action_count": len(result["pending_actions"]),
+            },
+        )
+        return result
 
 
 async def resume_agent_approval(
@@ -292,44 +324,55 @@ async def resume_agent_approval(
         }
 
     vendor_id = snapshot.values.get("vendor_id", "unknown")
-    traced_config = build_langfuse_config(
-        thread_id=thread_id,
-        session_id=thread_id,
-        user_id=f"vendor_{vendor_id}",
-        role_tag="vendor-copilot",
-        extra_metadata={
-            "vendor_id": vendor_id,
-            "action": "hitl_approve" if approved else "hitl_reject",
-        },
-    )
+    user_id = f"vendor_{vendor_id}"
+    action_label = "hitl_approve" if approved else "hitl_reject"
+    tags = ["novamarket", "langgraph-mcp", "vendor-copilot"]
 
-    if approved:
-        # Resume directly into write_tools -> executes via MCP Gateway -> returns to agent
+    with trace_observation(
+        "vendor-copilot-hitl-resume",
+        as_type="agent",
+        input_data={"approved": approved, "reason": reason},
+        session_id=thread_id,
+        user_id=user_id,
+        tags=tags,
+        metadata={"vendor_id": vendor_id, "action": action_label},
+    ) as root_span:
+        traced_config = build_langfuse_config(
+            thread_id=thread_id,
+            session_id=thread_id,
+            user_id=user_id,
+            role_tag="vendor-copilot",
+            extra_metadata={"vendor_id": vendor_id, "action": action_label},
+        )
+
+        if approved:
+            await _compiled_graph.ainvoke(None, config=traced_config)
+            final_snapshot = await _compiled_graph.aget_state(base_config)
+            result = _build_response_from_snapshot(thread_id, final_snapshot)
+            root_span.update(output=result["response"], metadata={"status": result["status"]})
+            return result
+
+        last_msg = snapshot.values["messages"][-1]
+        rejection_note = reason or "Rejected by human operator."
+        rejection_messages = [
+            ToolMessage(
+                content=f"HUMAN APPROVAL REJECTED: {rejection_note}. Do NOT retry this write action.",
+                tool_call_id=tc["id"],
+                name=tc["name"],
+            )
+            for tc in last_msg.tool_calls
+        ]
+        await _compiled_graph.aupdate_state(
+            base_config,
+            {"messages": rejection_messages},
+            as_node="write_tools",
+        )
         await _compiled_graph.ainvoke(None, config=traced_config)
         final_snapshot = await _compiled_graph.aget_state(base_config)
-        return _build_response_from_snapshot(thread_id, final_snapshot)
-
-    # Rejected: inject rejection ToolMessage(s) as if write_tools ran, without executing the write
-    last_msg = snapshot.values["messages"][-1]
-    rejection_note = reason or "Rejected by human operator."
-    rejection_messages = [
-        ToolMessage(
-            content=f"HUMAN APPROVAL REJECTED: {rejection_note}. Do NOT retry this write action.",
-            tool_call_id=tc["id"],
-            name=tc["name"],
-        )
-        for tc in last_msg.tool_calls
-    ]
-    await _compiled_graph.aupdate_state(
-        base_config,
-        {"messages": rejection_messages},
-        as_node="write_tools",
-    )
-    await _compiled_graph.ainvoke(None, config=traced_config)
-    final_snapshot = await _compiled_graph.aget_state(base_config)
-    result = _build_response_from_snapshot(thread_id, final_snapshot)
-    result["status"] = "rejected"
-    return result
+        result = _build_response_from_snapshot(thread_id, final_snapshot)
+        result["status"] = "rejected"
+        root_span.update(output=result["response"], metadata={"status": "rejected"})
+        return result
 
 
 async def get_thread_state(thread_id: str) -> dict[str, Any]:

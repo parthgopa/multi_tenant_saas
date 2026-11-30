@@ -215,22 +215,25 @@ async def customer_support_chat(
     )
 
     actions_taken: list[str] = []
-    # Up to 4 tool-call hops, wrapped in a single Langfuse root span when enabled
+    # Up to 4 tool-call hops, wrapped in a single Langfuse agent observation when enabled
     with trace_observation(
         "customer-support-chat",
-        as_type="span",
-        input_data={"message": payload.message, "customer_id": customer_id},
+        as_type="agent",
+        input_data=payload.message,
         session_id=session_id,
         user_id=user_id,
         tags=["novamarket", "langgraph-mcp", "customer-support"],
-        metadata={"customer_email": customer_profile["email"]},
+        metadata={"customer_id": customer_id},
     ) as root_span:
         for _ in range(4):
             ai_msg = await llm.ainvoke(messages, config=run_config)
             messages.append(ai_msg)
             if not ai_msg.tool_calls:
                 final_reply = sanitize_output_pii(_extract_text(ai_msg.content))
-                root_span.update(output={"response": final_reply, "actions_taken": actions_taken})
+                root_span.update(
+                    output=final_reply,
+                    metadata={"actions_taken": actions_taken},
+                )
                 return CustomerChatResponse(
                     status="completed",
                     response=final_reply,
@@ -241,9 +244,10 @@ async def customer_support_chat(
                 tname = tc["name"]
                 targs = tc.get("args", {}) or {}
                 actions_taken.append(tname)
+                obs_type = "retriever" if tname == "get_store_policies" else "tool"
                 with trace_observation(
                     f"customer_tool:{tname}",
-                    as_type="tool",
+                    as_type=obs_type,
                     input_data=targs,
                     metadata={"customer_id": customer_id, "tool_name": tname},
                 ) as tool_span:
@@ -258,7 +262,7 @@ async def customer_support_chat(
                 )
 
         fallback_reply = "I've checked your account details. Let me know if you need anything else!"
-        root_span.update(output={"response": fallback_reply, "actions_taken": actions_taken})
+        root_span.update(output=fallback_reply, metadata={"actions_taken": actions_taken})
         return CustomerChatResponse(
             status="completed",
             response=fallback_reply,

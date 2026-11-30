@@ -81,7 +81,11 @@ async def fetch_mcp_tools(mcp_api_key: str) -> tuple[list[dict[str, Any]], set[s
         if access_level == "write" or desc.startswith("[WRITE]"):
             write_tools.add(t.name)
 
-        input_schema = getattr(t, "inputSchema", None) or {"type": "object", "properties": {}}
+        input_schema = (
+            getattr(t, "input_schema", None)
+            or getattr(t, "inputSchema", None)
+            or {"type": "object", "properties": {}}
+        )
         tool_defs.append(
             {
                 "type": "function",
