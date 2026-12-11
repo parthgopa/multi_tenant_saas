@@ -1,10 +1,16 @@
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from graph import get_thread_state, resume_agent_approval, run_agent_turn
+from graph import (
+    delete_chat_session,
+    get_thread_state,
+    list_chat_sessions,
+    resume_agent_approval,
+    run_agent_turn,
+)
 from mcp_client import resolve_mcp_api_key
 
 router = APIRouter(prefix="/api/chat", tags=["AI Ops Co-Pilot"])
@@ -54,6 +60,21 @@ async def approve_pending_action(thread_id: str, payload: ApprovalRequest):
         approved=payload.approved,
         reason=payload.reason,
     )
+
+
+@router.get("/sessions", summary="List all PostgreSQL-persisted chat sessions for a vendor")
+async def get_vendor_chat_sessions(
+    vendor_id: int = Query(..., ge=1, description="Vendor tenant ID."),
+):
+    return await list_chat_sessions(vendor_id)
+
+
+@router.delete("/sessions/{thread_id}", summary="Delete a vendor chat session from PostgreSQL")
+async def remove_vendor_chat_session(
+    thread_id: str,
+    vendor_id: int = Query(..., ge=1, description="Vendor tenant ID."),
+):
+    return await delete_chat_session(thread_id, vendor_id)
 
 
 @router.get("/{thread_id}/state", summary="Inspect persisted conversation state & pending approvals")

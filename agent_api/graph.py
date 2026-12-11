@@ -146,6 +146,26 @@ async def init_agent_graph() -> None:
     _checkpointer = AsyncPostgresSaver(_db_pool)
     await _checkpointer.setup()
 
+    # Persistent per-vendor sidebar chat session index (synced across localhost & hosted domains)
+    async with _db_pool.connection() as conn:
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chat_sessions (
+                thread_id VARCHAR(120) PRIMARY KEY,
+                vendor_id INTEGER NOT NULL,
+                title VARCHAR(160) NOT NULL DEFAULT 'New Conversation',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        await conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS ix_chat_sessions_vendor_updated
+            ON chat_sessions (vendor_id, updated_at DESC);
+            """
+        )
+
     builder = StateGraph(AgentState)
     builder.add_node("agent", _agent_node)
     builder.add_node("read_tools", _execute_tool_calls)
@@ -283,6 +303,7 @@ async def run_agent_turn(
         raise RuntimeError("Agent graph is not initialized.")
 
     start = time.perf_counter()
+    await upsert_chat_session(thread_id, vendor_id, user_message)
     user_id = f"vendor_{vendor_id}"
     tags = ["ether", "langgraph-mcp", "vendor-copilot"]
 
@@ -467,3 +488,97 @@ async def get_thread_state(thread_id: str) -> dict[str, Any]:
         )
     result["messages"] = serialized_messages
     return result
+
+
+async def upsert_chat_session(thread_id: str, vendor_id: int, message_text: str) -> None:
+    """Create or touch a vendor's chat session row in PostgreSQL."""
+    if _db_pool is None:
+        return
+    clean = " ".join(message_text.strip().split())
+    title = (clean[:48] + "…") if len(clean) > 48 else (clean or "New Conversation")
+    async with _db_pool.connection() as conn:
+        await conn.execute(
+            """
+            INSERT INTO chat_sessions (thread_id, vendor_id, title, created_at, updated_at)
+            VALUES (%s, %s, %s, NOW(), NOW())
+            ON CONFLICT (thread_id) DO UPDATE
+            SET updated_at = NOW(),
+                title = CASE
+                    WHEN chat_sessions.title = 'New Conversation' THEN EXCLUDED.title
+                    ELSE chat_sessions.title
+                END;
+            """,
+            (thread_id, vendor_id, title),
+        )
+
+
+async def list_chat_sessions(vendor_id: int) -> list[dict[str, Any]]:
+    """Return all persisted chat sessions for a vendor, auto-discovering legacy checkpoint threads."""
+    if _db_pool is None:
+        return []
+
+    prefix = f"seller_{vendor_id}_%"
+    async with _db_pool.connection() as conn:
+        # Auto-discover any older seller_{vendor_id}_* checkpoints not yet registered in chat_sessions
+        cur = await conn.execute(
+            """
+            SELECT DISTINCT c.thread_id
+            FROM checkpoints c
+            LEFT JOIN chat_sessions s ON s.thread_id = c.thread_id
+            WHERE c.thread_id LIKE %s AND s.thread_id IS NULL
+            LIMIT 40;
+            """,
+            (prefix,),
+        )
+        orphan_threads = [row[0] for row in await cur.fetchall()]
+
+    for tid in orphan_threads:
+        try:
+            state = await get_thread_state(tid)
+            first_human = next(
+                (m["content"] for m in state.get("messages", []) if m.get("role") == "human" and m.get("content")),
+                "Previous Conversation",
+            )
+            await upsert_chat_session(tid, vendor_id, first_human)
+        except Exception:
+            continue
+
+    async with _db_pool.connection() as conn:
+        cur = await conn.execute(
+            """
+            SELECT thread_id, vendor_id, title, updated_at
+            FROM chat_sessions
+            WHERE vendor_id = %s
+            ORDER BY updated_at DESC
+            LIMIT 50;
+            """,
+            (vendor_id,),
+        )
+        rows = await cur.fetchall()
+
+    return [
+        {
+            "thread_id": r[0],
+            "vendor_id": r[1],
+            "title": r[2],
+            "updated_at": r[3].isoformat() if r[3] else "",
+        }
+        for r in rows
+    ]
+
+
+async def delete_chat_session(thread_id: str, vendor_id: int) -> dict[str, Any]:
+    """Delete a vendor's chat session and its persisted LangGraph checkpoints from PostgreSQL."""
+    if _db_pool is None:
+        return {"deleted": False}
+    async with _db_pool.connection() as conn:
+        await conn.execute(
+            "DELETE FROM chat_sessions WHERE thread_id = %s AND vendor_id = %s;",
+            (thread_id, vendor_id),
+        )
+        for tbl in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+            try:
+                await conn.execute(f"DELETE FROM {tbl} WHERE thread_id = %s;", (thread_id,))
+            except Exception:
+                pass
+    return {"deleted": True, "thread_id": thread_id}

@@ -24,6 +24,8 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import {
   ApiError,
+  deleteChatSession,
+  fetchChatSessions,
   fetchOrders,
   fetchProducts,
   fetchThreadState,
@@ -153,9 +155,33 @@ export function VendorAssistantView() {
 
   useEffect(() => {
     if (!vendor) return;
-    const list = loadSessions(vendor.id);
-    setSessions(list);
-    setThreadId(list[0].threadId);
+    let active = true;
+    const localList = loadSessions(vendor.id);
+    setSessions(localList);
+    setThreadId(localList[0].threadId);
+
+    // Sync authoritative session list from PostgreSQL (persists across localhost, hosted site & devices)
+    fetchChatSessions(vendor.id)
+      .then((remoteRows) => {
+        if (!active || !remoteRows || remoteRows.length === 0) return;
+        const mapped: ChatSessionMeta[] = remoteRows.map((r) => ({
+          threadId: r.thread_id,
+          title: r.title,
+          updatedAt: r.updated_at || new Date().toISOString(),
+        }));
+        setSessions(mapped);
+        saveSessions(vendor.id, mapped);
+        setThreadId((curr) =>
+          mapped.some((m) => m.threadId === curr) ? curr : mapped[0].threadId
+        );
+      })
+      .catch(() => {
+        // Keep local fallback silently if agent_api is temporarily unreachable
+      });
+
+    return () => {
+      active = false;
+    };
   }, [vendor]);
 
   const productsById = useMemo(() => {
@@ -263,6 +289,7 @@ export function VendorAssistantView() {
   };
 
   const handleDeleteSession = (tid: string) => {
+    void deleteChatSession(tid, vendor.id).catch(() => {});
     const remaining = sessions.filter((s) => s.threadId !== tid);
     if (remaining.length === 0) {
       const fresh: ChatSessionMeta = {

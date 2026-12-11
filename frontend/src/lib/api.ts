@@ -515,3 +515,21 @@ export async function fetchThreadState(threadId: string): Promise<ThreadStateRes
     `${AGENT_API_URL}/api/chat/${encodeURIComponent(threadId)}/state`
   );
 }
+
+export async function fetchChatSessions(
+  vendorId: number
+): Promise<Array<{ thread_id: string; vendor_id: number; title: string; updated_at: string }>> {
+  return apiRequest(
+    `${AGENT_API_URL}/api/chat/sessions?vendor_id=${encodeURIComponent(String(vendorId))}`
+  );
+}
+
+export async function deleteChatSession(
+  threadId: string,
+  vendorId: number
+): Promise<{ deleted: boolean; thread_id?: string }> {
+  return apiRequest(
+    `${AGENT_API_URL}/api/chat/sessions/${encodeURIComponent(threadId)}?vendor_id=${encodeURIComponent(String(vendorId))}`,
+    { method: 'DELETE' }
+  );
+}
