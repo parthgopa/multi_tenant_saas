@@ -8,6 +8,7 @@ import type {
   CustomerChatResponse,
   CustomerOrderItem,
   CustomerProfile,
+  InventoryHealthSummary,
   McpKeyInfo,
   McpToolInfo,
   NotificationListResponse,
@@ -16,15 +17,23 @@ import type {
   Product,
   ProductCreatePayload,
   ProductUpdatePayload,
+  PurchaseOrderCreatePayload,
+  PurchaseOrderItem,
   RagStat,
   RagTestResponse,
   ServiceHealth,
   StoreProductDetail,
   StoreProductItem,
+  StoreProductReviewsResponse,
+  StoreReviewItem,
   StoreVendorItem,
+  SupplierCreatePayload,
+  SupplierItem,
   ThreadStateResponse,
   VendorProfile,
   VendorRegisterPayload,
+  VendorReviewItem,
+  VendorReviewSummary,
 } from '../types/api';
 
 export const COMMERCE_API_URL =
@@ -118,6 +127,109 @@ export async function fetchStoreProductDetail(
   return apiRequest<StoreProductDetail>(
     `${COMMERCE_API_URL}/api/store/products/${encodeURIComponent(identifier)}`
   );
+}
+
+export async function fetchProductReviews(
+  identifier: string,
+  params?: { rating?: number; sentiment?: string; limit?: number; offset?: number }
+): Promise<StoreProductReviewsResponse> {
+  const qs = new URLSearchParams();
+  if (params?.rating) qs.set('rating', String(params.rating));
+  if (params?.sentiment) qs.set('sentiment', params.sentiment);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  if (params?.offset) qs.set('offset', String(params.offset));
+  const q = qs.toString();
+  return apiRequest<StoreProductReviewsResponse>(
+    `${COMMERCE_API_URL}/api/store/products/${encodeURIComponent(identifier)}/reviews${q ? `?${q}` : ''}`
+  );
+}
+
+export async function createProductReview(
+  customerToken: string,
+  identifier: string,
+  payload: { rating: number; title: string; comment: string }
+): Promise<StoreReviewItem> {
+  return apiRequest<StoreReviewItem>(
+    `${COMMERCE_API_URL}/api/store/products/${encodeURIComponent(identifier)}/reviews`,
+    {
+      method: 'POST',
+      headers: authHeaders(customerToken),
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function fetchVendorReviews(
+  token: string,
+  params?: {
+    product_id?: number;
+    sentiment?: string;
+    max_rating?: number;
+    unanswered_only?: boolean;
+    limit?: number;
+    offset?: number;
+  }
+): Promise<VendorReviewItem[]> {
+  const qs = new URLSearchParams();
+  if (params?.product_id) qs.set('product_id', String(params.product_id));
+  if (params?.sentiment) qs.set('sentiment', params.sentiment);
+  if (params?.max_rating) qs.set('max_rating', String(params.max_rating));
+  if (params?.unanswered_only) qs.set('unanswered_only', 'true');
+  if (params?.limit) qs.set('limit', String(params.limit));
+  if (params?.offset) qs.set('offset', String(params.offset));
+  const q = qs.toString();
+  return apiRequest<VendorReviewItem[]>(
+    `${COMMERCE_API_URL}/api/reviews${q ? `?${q}` : ''}`,
+    { headers: authHeaders(token) }
+  );
+}
+
+export async function fetchVendorReviewSummary(
+  token: string
+): Promise<VendorReviewSummary> {
+  return apiRequest<VendorReviewSummary>(`${COMMERCE_API_URL}/api/reviews/summary`, {
+    headers: authHeaders(token),
+  });
+}
+
+export async function replyToVendorReview(
+  token: string,
+  reviewId: number,
+  reply: string
+): Promise<VendorReviewItem> {
+  return apiRequest<VendorReviewItem>(
+    `${COMMERCE_API_URL}/api/reviews/${reviewId}/reply`,
+    {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({ reply }),
+    }
+  );
+}
+
+export async function moderateVendorReview(
+  token: string,
+  reviewId: number,
+  isVisible: boolean
+): Promise<VendorReviewItem> {
+  return apiRequest<VendorReviewItem>(
+    `${COMMERCE_API_URL}/api/reviews/${reviewId}/visibility`,
+    {
+      method: 'PATCH',
+      headers: authHeaders(token),
+      body: JSON.stringify({ is_visible: isVisible }),
+    }
+  );
+}
+
+export async function deleteVendorReview(
+  token: string,
+  reviewId: number
+): Promise<{ deleted: boolean; review_id: number; message: string }> {
+  return apiRequest(`${COMMERCE_API_URL}/api/reviews/${reviewId}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
 }
 
 export async function loginCustomer(
@@ -318,6 +430,19 @@ export async function updateProduct(
   });
 }
 
+export async function deleteProduct(
+  token: string,
+  productId: number
+): Promise<{ deleted: boolean; product_id: number; message: string }> {
+  return apiRequest<{ deleted: boolean; product_id: number; message: string }>(
+    `${COMMERCE_API_URL}/api/products/${productId}`,
+    {
+      method: 'DELETE',
+      headers: authHeaders(token),
+    }
+  );
+}
+
 export async function uploadProductImage(
   token: string,
   file: File
@@ -394,6 +519,106 @@ export async function refundVendorOrder(
     method: 'POST',
     headers: authHeaders(token),
   });
+}
+
+// ============================================================================
+// SMART INVENTORY, SUPPLIERS & PURCHASE ORDERS
+// ============================================================================
+
+export async function fetchInventoryHealth(
+  token: string
+): Promise<InventoryHealthSummary> {
+  return apiRequest<InventoryHealthSummary>(
+    `${COMMERCE_API_URL}/api/inventory/health`,
+    { headers: authHeaders(token) }
+  );
+}
+
+export async function fetchSuppliers(token: string): Promise<SupplierItem[]> {
+  return apiRequest<SupplierItem[]>(`${COMMERCE_API_URL}/api/suppliers`, {
+    headers: authHeaders(token),
+  });
+}
+
+export async function createSupplier(
+  token: string,
+  payload: SupplierCreatePayload
+): Promise<SupplierItem> {
+  return apiRequest<SupplierItem>(`${COMMERCE_API_URL}/api/suppliers`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateInventorySettings(
+  token: string,
+  productId: number,
+  payload: {
+    reorder_point?: number;
+    cost_price?: number;
+    preferred_supplier_id?: number;
+  }
+): Promise<Product> {
+  return apiRequest<Product>(
+    `${COMMERCE_API_URL}/api/inventory/products/${productId}/settings`,
+    {
+      method: 'PATCH',
+      headers: authHeaders(token),
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function fetchPurchaseOrders(
+  token: string,
+  statusFilter?: string
+): Promise<PurchaseOrderItem[]> {
+  const qs = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : '';
+  return apiRequest<PurchaseOrderItem[]>(
+    `${COMMERCE_API_URL}/api/purchase-orders${qs}`,
+    { headers: authHeaders(token) }
+  );
+}
+
+export async function createPurchaseOrder(
+  token: string,
+  payload: PurchaseOrderCreatePayload
+): Promise<PurchaseOrderItem> {
+  return apiRequest<PurchaseOrderItem>(
+    `${COMMERCE_API_URL}/api/purchase-orders`,
+    {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function receivePurchaseOrder(
+  token: string,
+  poId: number
+): Promise<PurchaseOrderItem> {
+  return apiRequest<PurchaseOrderItem>(
+    `${COMMERCE_API_URL}/api/purchase-orders/${poId}/receive`,
+    {
+      method: 'POST',
+      headers: authHeaders(token),
+    }
+  );
+}
+
+export async function cancelPurchaseOrder(
+  token: string,
+  poId: number
+): Promise<PurchaseOrderItem> {
+  return apiRequest<PurchaseOrderItem>(
+    `${COMMERCE_API_URL}/api/purchase-orders/${poId}/cancel`,
+    {
+      method: 'POST',
+      headers: authHeaders(token),
+    }
+  );
 }
 
 // ============================================================================

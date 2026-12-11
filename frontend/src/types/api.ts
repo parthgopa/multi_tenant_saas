@@ -64,6 +64,8 @@ export interface StoreProductItem {
   discount_percent: number;
   price: string;
   stock_quantity: number;
+  avg_rating?: number;
+  review_count?: number;
 }
 
 export interface StoreProductDetail extends StoreProductItem {
@@ -324,4 +326,180 @@ export interface ServiceHealth {
   url: string;
   online: boolean;
   latencyMs: number | null;
+}
+
+export interface StoreReviewItem {
+  id: number;
+  product_id: number;
+  customer_name: string;
+  rating: number;
+  title: string;
+  comment: string;
+  sentiment: 'positive' | 'neutral' | 'negative' | string;
+  sentiment_score: string;
+  sentiment_tags: string[];
+  verified_purchase: boolean;
+  vendor_reply: string | null;
+  vendor_replied_at: string | null;
+  created_at: string;
+}
+
+export interface StoreProductReviewsResponse {
+  product_id: number;
+  product_public_id: string;
+  product_name: string;
+  avg_rating: number;
+  total_reviews: number;
+  star_distribution: Record<string, number>;
+  sentiment_breakdown: Record<string, number>;
+  top_tags: Array<{ tag: string; count: number }>;
+  reviews: StoreReviewItem[];
+}
+
+export interface VendorReviewItem {
+  id: number;
+  vendor_id: number;
+  product_id: number;
+  product_name: string;
+  product_sku: string;
+  product_image_url: string | null;
+  customer_name: string;
+  customer_email: string;
+  rating: number;
+  title: string;
+  comment: string;
+  sentiment: 'positive' | 'neutral' | 'negative' | string;
+  sentiment_score: string;
+  sentiment_tags: string[];
+  verified_purchase: boolean;
+  is_visible: boolean;
+  vendor_reply: string | null;
+  vendor_replied_at: string | null;
+  created_at: string;
+}
+
+export interface ProductRatingBreakdown {
+  product_id: number;
+  product_name: string;
+  product_sku: string;
+  avg_rating: number;
+  review_count: number;
+  negative_count: number;
+}
+
+export interface VendorReviewSummary {
+  vendor_id: number;
+  total_reviews: number;
+  avg_rating: number;
+  positive_count: number;
+  neutral_count: number;
+  negative_count: number;
+  positive_percent: number;
+  negative_percent: number;
+  unanswered_count: number;
+  unanswered_negative_count: number;
+  star_distribution: Record<string, number>;
+  top_aspect_tags: Array<{ tag: string; count: number }>;
+  lowest_rated_products: ProductRatingBreakdown[];
+  top_rated_products: ProductRatingBreakdown[];
+}
+
+export interface SupplierItem {
+  id: number;
+  vendor_id: number;
+  name: string;
+  contact_name: string;
+  email: string;
+  phone: string;
+  city: string;
+  lead_time_days: number;
+  min_order_qty: number;
+  payment_terms: string;
+  notes: string | null;
+  is_active: boolean;
+  linked_product_count: number;
+  created_at: string;
+}
+
+export interface SupplierCreatePayload {
+  name: string;
+  contact_name: string;
+  email: string;
+  phone?: string;
+  city?: string;
+  lead_time_days?: number;
+  min_order_qty?: number;
+  payment_terms?: string;
+  notes?: string;
+}
+
+export interface InventoryHealthItem {
+  product_id: number;
+  sku: string;
+  name: string;
+  category: string;
+  image_url: string | null;
+  price: string;
+  cost_price: string;
+  gross_margin_percent: number;
+  stock_quantity: number;
+  reorder_point: number;
+  incoming_po_qty: number;
+  effective_stock: number;
+  units_sold_30d: number;
+  daily_velocity: number;
+  days_of_cover: number | null;
+  stock_status: 'out_of_stock' | 'critical' | 'low' | 'healthy';
+  suggested_reorder_qty: number;
+  estimated_restock_cost: string;
+  preferred_supplier_id: number | null;
+  preferred_supplier_name: string | null;
+  lead_time_days: number;
+  min_order_qty: number;
+}
+
+export interface InventoryHealthSummary {
+  vendor_id: number;
+  total_skus: number;
+  out_of_stock_count: number;
+  critical_count: number;
+  low_count: number;
+  healthy_count: number;
+  open_po_count: number;
+  open_po_units: number;
+  open_po_value: string;
+  total_inventory_cost_value: string;
+  total_inventory_retail_value: string;
+  total_received_po_spend: string;
+  estimated_restock_budget: string;
+  items: InventoryHealthItem[];
+}
+
+export interface PurchaseOrderItem {
+  id: number;
+  po_number: string;
+  vendor_id: number;
+  supplier_id: number | null;
+  supplier_name: string;
+  product_id: number | null;
+  product_name: string;
+  product_sku: string;
+  product_image_url: string | null;
+  current_product_stock: number | null;
+  quantity: number;
+  unit_cost: string;
+  total_cost: string;
+  status: 'ordered' | 'received' | 'cancelled' | string;
+  expected_delivery_date: string | null;
+  notes: string | null;
+  received_at: string | null;
+  created_at: string;
+}
+
+export interface PurchaseOrderCreatePayload {
+  product_id: number;
+  quantity: number;
+  supplier_id?: number;
+  unit_cost?: number;
+  notes?: string;
 }

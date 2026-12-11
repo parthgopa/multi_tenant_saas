@@ -19,6 +19,7 @@ import { useCart } from '../context/CartContext';
 import { ApiError, fetchStoreProductDetail } from '../lib/api';
 import { formatINR, resolveImageUrl } from '../lib/format';
 import type { StoreProductDetail } from '../types/api';
+import { ProductReviewsSection } from '../components/ProductReviewsSection';
 
 export function ProductDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -189,15 +190,32 @@ export function ProductDetailPage() {
               {product.name}
             </h1>
 
-            <div className="mt-2 flex items-center gap-2 text-xs">
+            <a
+              href="#reviews"
+              className="mt-2 inline-flex items-center gap-2 text-xs hover:underline"
+            >
               <div className="flex items-center text-amber-400">
                 {[1, 2, 3, 4, 5].map((n) => (
-                  <Star key={n} className="h-3.5 w-3.5 fill-amber-400" />
+                  <Star
+                    key={n}
+                    className={`h-3.5 w-3.5 ${
+                      n <= Math.round(product.avg_rating ?? 0)
+                        ? 'fill-amber-400 text-amber-400'
+                        : 'text-slate-200'
+                    }`}
+                  />
                 ))}
               </div>
-              <span className="font-semibold text-slate-700">4.8</span>
-              <span className="text-slate-400">• Verified Seller Rating</span>
-            </div>
+              <span className="font-bold text-slate-800">
+                {product.review_count && product.review_count > 0
+                  ? (product.avg_rating ?? 0).toFixed(1)
+                  : 'New'}
+              </span>
+              <span className="text-slate-400">
+                • {product.review_count ?? 0} verified rating
+                {(product.review_count ?? 0) === 1 ? '' : 's'}
+              </span>
+            </a>
 
             {/* Pricing Section */}
             <div className="mt-5 border-y border-slate-100 py-4">
@@ -334,6 +352,17 @@ export function ProductDetailPage() {
           </div>
         </div>
       </div>
+      {/* Customer Reviews & Ratings Section */}
+      <ProductReviewsSection
+        productPublicId={product.public_id}
+        productName={product.name}
+        vendorName={product.vendor_name}
+        onRatingUpdated={(avg, total) =>
+          setProduct((prev) =>
+            prev ? { ...prev, avg_rating: avg, review_count: total } : prev
+          )
+        }
+      />
     </div>
   );
 }

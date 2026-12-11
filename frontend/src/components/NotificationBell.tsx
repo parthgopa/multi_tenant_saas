@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bell, CheckCheck, Package, RotateCcw, Truck } from 'lucide-react';
+import { Bell, CheckCheck, MessageSquare, Package, RotateCcw, Truck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
   fetchCustomerNotifications,
@@ -105,6 +105,9 @@ export function NotificationBell() {
     if (eventType === 'order_refunded') {
       return <RotateCcw className="h-4 w-4 text-rose-600" />;
     }
+    if (eventType === 'review_reply') {
+      return <MessageSquare className="h-4 w-4 text-amber-600" />;
+    }
     if (eventType === 'status_updated') {
       return <Truck className="h-4 w-4 text-indigo-600" />;
     }
@@ -123,7 +126,7 @@ export function NotificationBell() {
           <Bell className="h-4 w-4" />
           {unreadCount > 0 && (
             <span className="absolute -top-1.5 -right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
-              {unreadCount > 9 ? '9+' : unreadCount}
+              {unreadCount > 50 ? '50+' : unreadCount}
             </span>
           )}
         </button>

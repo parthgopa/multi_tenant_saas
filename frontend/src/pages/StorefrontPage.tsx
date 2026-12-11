@@ -193,9 +193,18 @@ export function StorefrontPage() {
                         <span className="font-semibold text-indigo-600">
                           {product.category}
                         </span>
-                        <span className="inline-flex items-center gap-0.5 font-semibold text-amber-600">
+                        <span className="inline-flex items-center gap-1 font-semibold text-amber-600">
                           <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
-                          4.8
+                          {product.review_count && product.review_count > 0 ? (
+                            <>
+                              <span>{(product.avg_rating ?? 0).toFixed(1)}</span>
+                              <span className="font-normal text-slate-400">
+                                ({product.review_count})
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-slate-400">New</span>
+                          )}
                         </span>
                       </div>
 

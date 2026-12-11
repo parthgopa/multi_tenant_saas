@@ -4,7 +4,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from routers import images, orders, policies, products, storefront, vendors
+from routers import images, inventory, orders, policies, products, reviews, storefront, vendors
 from seed import seed_database
 
 
@@ -37,8 +37,10 @@ app.add_middleware(
 # Register modular routers
 app.include_router(vendors.router)
 app.include_router(products.router)
+app.include_router(inventory.router)
 app.include_router(orders.router)
 app.include_router(policies.router)
+app.include_router(reviews.router)
 app.include_router(storefront.router)
 app.include_router(storefront.ws_router)
 app.include_router(images.router)

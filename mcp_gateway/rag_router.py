@@ -152,6 +152,135 @@ async def index_all_knowledge() -> dict[str, int]:
                 }
             )
 
+        # 2b. Load per-product review & sentiment digests (1 high-signal vector per product)
+        try:
+            rev_rows = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT
+                            r.vendor_id,
+                            r.product_id,
+                            p.sku,
+                            p.name AS product_name,
+                            r.rating,
+                            r.sentiment,
+                            r.sentiment_tags,
+                            r.title,
+                            r.comment
+                        FROM product_reviews r
+                        JOIN products p ON p.id = r.product_id
+                        WHERE r.is_visible = TRUE
+                        ORDER BY r.product_id, r.created_at DESC
+                        """
+                    )
+                )
+            ).mappings().all()
+        except Exception:
+            rev_rows = []
+
+        by_prod_rev: dict[tuple[int, int], dict[str, Any]] = {}
+        for row in rev_rows:
+            key = (row["vendor_id"], row["product_id"])
+            bucket = by_prod_rev.setdefault(
+                key,
+                {
+                    "vendor_id": row["vendor_id"],
+                    "product_id": row["product_id"],
+                    "sku": row["sku"],
+                    "product_name": row["product_name"],
+                    "ratings": [],
+                    "pos": 0,
+                    "neu": 0,
+                    "neg": 0,
+                    "pos_snippets": [],
+                    "neg_snippets": [],
+                },
+            )
+            bucket["ratings"].append(row["rating"])
+            if row["sentiment"] == "positive":
+                bucket["pos"] += 1
+                if len(bucket["pos_snippets"]) < 2:
+                    bucket["pos_snippets"].append(f"{row['title']}: {row['comment'][:140]}")
+            elif row["sentiment"] == "negative":
+                bucket["neg"] += 1
+                if len(bucket["neg_snippets"]) < 3:
+                    bucket["neg_snippets"].append(f"{row['title']}: {row['comment'][:160]}")
+            else:
+                bucket["neu"] += 1
+
+        for bucket in by_prod_rev.values():
+            total_r = len(bucket["ratings"])
+            avg_r = round(sum(bucket["ratings"]) / total_r, 2) if total_r else 0.0
+            pos_ex = " | ".join(bucket["pos_snippets"]) or "No positive excerpts yet."
+            neg_ex = " | ".join(bucket["neg_snippets"]) or "No major complaints."
+            docs.append(
+                {
+                    "vendor_id": bucket["vendor_id"],
+                    "doc_type": "review",
+                    "source_key": f"review_digest:{bucket['vendor_id']}:{bucket['product_id']}",
+                    "title": f"Customer Reviews & Sentiment: {bucket['product_name']} (SKU: {bucket['sku']})",
+                    "content": (
+                        f"SKU: {bucket['sku']}. Product: {bucket['product_name']}. "
+                        f"Average Rating: {avg_r}/5 across {total_r} reviews "
+                        f"({bucket['pos']} positive, {bucket['neu']} neutral, {bucket['neg']} negative). "
+                        f"Top Praise: {pos_ex} "
+                        f"Top Complaints / Issues: {neg_ex}"
+                    ),
+                    "metadata": {
+                        "product_id": bucket["product_id"],
+                        "sku": bucket["sku"],
+                        "avg_rating": avg_r,
+                        "review_count": total_r,
+                        "negative_count": bucket["neg"],
+                    },
+                }
+            )
+
+        # 2c. Load wholesale suppliers strictly scoped per vendor
+        supplier_rows = []
+        try:
+            supplier_rows = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT id, vendor_id, name, contact_name, email, phone, city,
+                               lead_time_days, min_order_qty, payment_terms, notes
+                        FROM suppliers
+                        WHERE is_active = TRUE
+                        ORDER BY vendor_id, id
+                        """
+                    )
+                )
+            ).mappings().all()
+        except Exception:
+            supplier_rows = []
+
+        for sup in supplier_rows:
+            docs.append(
+                {
+                    "vendor_id": sup["vendor_id"],
+                    "doc_type": "supplier",
+                    "source_key": f"supplier:{sup['vendor_id']}:{sup['id']}",
+                    "title": f"Wholesale Supplier: {sup['name']} ({sup['city']})",
+                    "content": (
+                        f"Supplier: {sup['name']} (City: {sup['city']}). "
+                        f"Account Manager: {sup['contact_name']} ({sup['email']}, {sup['phone']}). "
+                        f"Delivery Lead Time: {sup['lead_time_days']} days. "
+                        f"Minimum Order Qty (MOQ): {sup['min_order_qty']} units. "
+                        f"Payment Terms: {sup['payment_terms']}. "
+                        f"Specialties & Notes: {sup['notes'] or 'General wholesale supply'}."
+                    ),
+                    "metadata": {
+                        "supplier_id": sup["id"],
+                        "city": sup["city"],
+                        "lead_time_days": sup["lead_time_days"],
+                        "min_order_qty": sup["min_order_qty"],
+                        "payment_terms": sup["payment_terms"],
+                    },
+                }
+            )
+
         # 3. Load dynamically discovered OpenAPI tool schemas (shared across vendors)
         for tool in REGISTERED_TOOLS:
             params_str = ", ".join(tool["parameters"]) if tool["parameters"] else "none"
@@ -349,7 +478,7 @@ async def run_hybrid_search_preview(
         )
     return await _hybrid_search(
         query=query,
-        doc_types=["policy", "product"],
+        doc_types=["policy", "product", "review", "supplier"],
         vendor_id=vendor_id,
         top_k=max(1, min(top_k, 10)),
     )
@@ -363,7 +492,8 @@ def register_rag_tools(mcp: FastMCP) -> None:
         description=(
             "[READ] Runs Hybrid Search (pgvector semantic similarity + PostgreSQL tsvector keyword search) "
             "strictly scoped to the authenticated vendor. Use this to look up exact return/shipping/warranty "
-            "policies or specific product SKUs and technical specifications."
+            "policies, specific product SKUs/specifications, aggregated customer review sentiment digests, "
+            "or wholesale supplier capabilities, lead times, and payment terms."
         ),
         tags={"read", "rag"},
         meta={"access_level": "read", "http_method": "MCP", "http_path": "pgvector:hybrid_rag"},
@@ -388,7 +518,7 @@ def register_rag_tools(mcp: FastMCP) -> None:
 
         results = await _hybrid_search(
             query=query,
-            doc_types=["policy", "product"],
+            doc_types=["policy", "product", "review", "supplier"],
             vendor_id=vendor_id,
             top_k=max(1, min(top_k, 10)),
         )
@@ -473,7 +603,7 @@ def register_rag_tools(mcp: FastMCP) -> None:
             "access_level": "read",
             "http_method": "MCP",
             "http_path": "pgvector:hybrid_rag",
-            "summary": "Hybrid Search (pgvector + tsvector) over vendor policies and product SKUs",
+            "summary": "Hybrid Search (pgvector + tsvector) over vendor policies, product SKUs, review digests, and suppliers",
             "parameters": ["query", "top_k"],
         },
         {

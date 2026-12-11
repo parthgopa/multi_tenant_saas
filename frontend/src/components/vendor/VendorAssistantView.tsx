@@ -28,12 +28,23 @@ import {
   fetchChatSessions,
   fetchOrders,
   fetchProducts,
+  fetchPurchaseOrders,
+  fetchSuppliers,
   fetchThreadState,
+  fetchVendorReviews,
   sendChatMessage,
   submitApproval,
 } from '../../lib/api';
 import { formatINR, formatOrderCode, resolveImageUrl } from '../../lib/format';
-import type { AiTelemetry, Order, PendingAction, Product } from '../../types/api';
+import type {
+  AiTelemetry,
+  Order,
+  PendingAction,
+  Product,
+  PurchaseOrderItem,
+  SupplierItem,
+  VendorReviewItem,
+} from '../../types/api';
 import { AiTraceBadge } from '../AiTraceBadge';
 import { MarkdownMessage } from '../MarkdownMessage';
 
@@ -105,7 +116,15 @@ function saveSessions(vendorId: number, list: ChatSessionMeta[]) {
   }
 }
 
-export function VendorAssistantView() {
+interface VendorAssistantProps {
+  initialPrompt?: string | null;
+  onInitialPromptConsumed?: () => void;
+}
+
+export function VendorAssistantView({
+  initialPrompt,
+  onInitialPromptConsumed,
+}: VendorAssistantProps = {}) {
   const { vendor, token, mcpKey, refreshVendor } = useAuth();
 
   const [sessions, setSessions] = useState<ChatSessionMeta[]>(() =>
@@ -116,9 +135,12 @@ export function VendorAssistantView() {
   );
   const [historyOpen, setHistoryOpen] = useState(true);
 
-  // Live store catalog & orders for rich human-readable HITL previews
+  // Live store catalog, orders, reviews, suppliers & POs for rich human-readable HITL previews
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [reviews, setReviews] = useState<VendorReviewItem[]>([]);
+  const [suppliers, setSuppliers] = useState<SupplierItem[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderItem[]>([]);
 
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [pendingActions, setPendingActions] = useState<PendingAction[]>([]);
@@ -134,16 +156,24 @@ export function VendorAssistantView() {
   const [hydrating, setHydrating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const skipNextHydrateRef = useRef<string | null>(null);
+  const activePromptThreadRef = useRef<string | null>(null);
 
   const loadStoreContext = useCallback(async () => {
     if (!token) return;
     try {
-      const [pList, oList] = await Promise.all([
+      const [pList, oList, rList, sList, poList] = await Promise.all([
         fetchProducts(token).catch(() => [] as Product[]),
         fetchOrders(token).catch(() => [] as Order[]),
+        fetchVendorReviews(token, { limit: 100 }).catch(() => [] as VendorReviewItem[]),
+        fetchSuppliers(token).catch(() => [] as SupplierItem[]),
+        fetchPurchaseOrders(token).catch(() => [] as PurchaseOrderItem[]),
       ]);
       setProducts(pList);
       setOrders(oList);
+      setReviews(rList);
+      setSuppliers(sList);
+      setPurchaseOrders(poList);
     } catch {
       // non-fatal
     }
@@ -169,11 +199,24 @@ export function VendorAssistantView() {
           title: r.title,
           updatedAt: r.updated_at || new Date().toISOString(),
         }));
-        setSessions(mapped);
-        saveSessions(vendor.id, mapped);
-        setThreadId((curr) =>
-          mapped.some((m) => m.threadId === curr) ? curr : mapped[0].threadId
-        );
+        setSessions((prev) => {
+          const pinnedTid = activePromptThreadRef.current;
+          const pinned = pinnedTid
+            ? prev.find((s) => s.threadId === pinnedTid)
+            : undefined;
+          const merged =
+            pinned && !mapped.some((m) => m.threadId === pinned.threadId)
+              ? [pinned, ...mapped]
+              : mapped;
+          saveSessions(vendor.id, merged);
+          return merged;
+        });
+        setThreadId((curr) => {
+          if (activePromptThreadRef.current && curr === activePromptThreadRef.current) {
+            return curr;
+          }
+          return mapped.some((m) => m.threadId === curr) ? curr : mapped[0].threadId;
+        });
       })
       .catch(() => {
         // Keep local fallback silently if agent_api is temporarily unreachable
@@ -207,6 +250,30 @@ export function VendorAssistantView() {
     });
     return m;
   }, [orders]);
+
+  const reviewsById = useMemo(() => {
+    const m: Record<number, VendorReviewItem> = {};
+    reviews.forEach((r) => {
+      m[r.id] = r;
+    });
+    return m;
+  }, [reviews]);
+
+  const suppliersById = useMemo(() => {
+    const m: Record<number, SupplierItem> = {};
+    suppliers.forEach((s) => {
+      m[s.id] = s;
+    });
+    return m;
+  }, [suppliers]);
+
+  const posById = useMemo(() => {
+    const m: Record<number, PurchaseOrderItem> = {};
+    purchaseOrders.forEach((p) => {
+      m[p.id] = p;
+    });
+    return m;
+  }, [purchaseOrders]);
 
   const hydrate = useCallback(async (tid: string) => {
     if (!tid) return;
@@ -244,12 +311,94 @@ export function VendorAssistantView() {
   }, []);
 
   useEffect(() => {
-    if (threadId) void hydrate(threadId);
+    if (!threadId) return;
+    if (skipNextHydrateRef.current === threadId) {
+      skipNextHydrateRef.current = null;
+      return;
+    }
+    void hydrate(threadId);
   }, [threadId, hydrate]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, pendingActions, sending]);
+
+  const consumedPromptRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!initialPrompt || !vendor || consumedPromptRef.current === initialPrompt) {
+      return;
+    }
+    consumedPromptRef.current = initialPrompt;
+    const freshTid = makeThreadId(vendor.id);
+    skipNextHydrateRef.current = freshTid;
+    activePromptThreadRef.current = freshTid;
+    const fresh: ChatSessionMeta = {
+      threadId: freshTid,
+      title:
+        initialPrompt.slice(0, 42) + (initialPrompt.length > 42 ? '…' : ''),
+      updatedAt: new Date().toISOString(),
+    };
+    setSessions((prev) => {
+      const next = [fresh, ...prev];
+      saveSessions(vendor.id, next);
+      return next;
+    });
+    setThreadId(freshTid);
+    setMessages([]);
+    setPendingActions([]);
+    setInspector(null);
+    setError(null);
+    onInitialPromptConsumed?.();
+
+    void (async () => {
+      setMessages([{ id: `u-${Date.now()}`, role: 'user', content: initialPrompt }]);
+      setSending(true);
+      try {
+        const res = await sendChatMessage({
+          message: initialPrompt,
+          vendor_id: vendor.id,
+          thread_id: freshTid,
+          mcp_api_key: mcpKey?.api_key,
+        });
+        if (res.telemetry) setLatestTelemetry(res.telemetry);
+        if (res.status === 'awaiting_approval') {
+          void loadStoreContext();
+          setPendingActions(res.pending_actions);
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `sys-${Date.now()}`,
+              role: 'system',
+              status: 'awaiting_approval',
+              content: res.response,
+              telemetry: res.telemetry,
+            },
+          ]);
+        } else {
+          setPendingActions([]);
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `a-${Date.now()}`,
+              role: res.status === 'blocked' ? 'system' : 'assistant',
+              status: res.status,
+              content: res.response,
+              telemetry: res.telemetry,
+            },
+          ]);
+        }
+      } catch (err) {
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to reach your AI Co-Pilot right now.'
+        );
+      } finally {
+        setSending(false);
+      }
+    })();
+  }, [initialPrompt, vendor, mcpKey, loadStoreContext, onInitialPromptConsumed]);
 
   if (!vendor) return null;
 
@@ -419,22 +568,44 @@ export function VendorAssistantView() {
     const args = act.arguments || {};
     const tool = act.tool_name;
     const isDestructive =
-      tool.includes('delete') || tool.includes('refund');
+      tool.includes('delete') || tool.includes('refund') || tool.includes('cancel');
 
-    // Product lookup
+    // Purchase Order lookup
+    const rawPoId = Number(args.id ?? args.po_id);
+    const po: PurchaseOrderItem | undefined =
+      tool.includes('purchase_order') &&
+      tool !== 'create_purchase_order' &&
+      !Number.isNaN(rawPoId)
+        ? posById[rawPoId]
+        : undefined;
+
+    // Review lookup
+    const rawReviewId = Number(args.review_id ?? args.id);
+    const rev: VendorReviewItem | undefined =
+      tool.includes('review') && !Number.isNaN(rawReviewId)
+        ? reviewsById[rawReviewId]
+        : undefined;
+
+    // Product lookup (also resolved from PO, review, or inventory settings)
     const rawProdId = Number(args.product_id ?? args.id);
     const prod: Product | undefined =
-      (tool.includes('product') && !Number.isNaN(rawProdId)
+      (po?.product_id ? productsById[po.product_id] : undefined) ||
+      (rev ? productsById[rev.product_id] : undefined) ||
+      ((tool.includes('product') ||
+        tool === 'create_purchase_order' ||
+        tool === 'update_inventory_settings') &&
+      !Number.isNaN(rawProdId)
         ? productsById[rawProdId]
         : undefined) ||
       (typeof args.sku === 'string'
         ? productsBySku[args.sku.toUpperCase()]
         : undefined);
 
-    // Order lookup
+    // Order lookup (customer orders only, never purchase orders)
     const rawOrderId = Number(args.order_id ?? args.id);
     const ord: Order | undefined =
-      tool.includes('order') || tool.includes('payment') || tool.includes('refund')
+      !tool.includes('purchase_order') &&
+      (tool.includes('order') || tool.includes('payment') || tool.includes('refund'))
         ? !Number.isNaN(rawOrderId)
           ? ordersById[rawOrderId]
           : undefined
@@ -448,11 +619,125 @@ export function VendorAssistantView() {
           : undefined) || productsBySku[firstOrderItem.product_sku.toUpperCase()]
       : undefined;
 
-    const thumbUrl = resolveImageUrl(prod?.image_url || orderProd?.image_url);
+    const thumbUrl = resolveImageUrl(
+      prod?.image_url ||
+        po?.product_image_url ||
+        rev?.product_image_url ||
+        orderProd?.image_url
+    );
 
     // Build clear change rows
     const changes: Array<{ label: string; before?: string; after: string }> = [];
-    if (tool === 'delete_product' && prod) {
+    if (tool === 'create_purchase_order') {
+      const supId = Number(args.supplier_id);
+      const sup = !Number.isNaN(supId) ? suppliersById[supId] : undefined;
+      const qty = Number(args.quantity) || 0;
+      const unitCost =
+        args.unit_cost !== undefined
+          ? Number(args.unit_cost)
+          : prod
+            ? Number(prod.price) * 0.6
+            : 0;
+      if (sup) {
+        changes.push({
+          label: 'Supplier',
+          after: `${sup.name} (${sup.lead_time_days}d lead time)`,
+        });
+      }
+      if (qty > 0) {
+        changes.push({
+          label: 'Restock Quantity',
+          before: prod ? `${prod.stock_quantity} units` : undefined,
+          after: prod
+            ? `+${qty} units (→ ${prod.stock_quantity + qty} total)`
+            : `+${qty} units`,
+        });
+      }
+      if (unitCost > 0 && qty > 0) {
+        changes.push({
+          label: 'Est. Wholesale Cost',
+          after: `${formatINR(unitCost * qty)} (@ ${formatINR(unitCost)}/unit)`,
+        });
+      }
+      if (args.notes) {
+        changes.push({ label: 'Notes', after: String(args.notes) });
+      }
+    } else if (tool === 'receive_purchase_order') {
+      changes.push({
+        label: 'Shipment Delivery',
+        after: po
+          ? `Receive ${po.po_number} (+${po.quantity} units from ${po.supplier_name})`
+          : 'Mark Purchase Order received & add units to stock',
+      });
+      if (po && prod) {
+        changes.push({
+          label: 'Live Stock Update',
+          before: `${prod.stock_quantity} units`,
+          after: `${prod.stock_quantity + po.quantity} units`,
+        });
+      }
+    } else if (tool === 'cancel_purchase_order') {
+      changes.push({
+        label: 'Action',
+        after: po
+          ? `Cancel open PO ${po.po_number} (${po.quantity} units of ${po.product_name})`
+          : 'Cancel open Purchase Order',
+      });
+    } else if (tool === 'update_inventory_settings') {
+      if (args.reorder_point !== undefined) {
+        changes.push({
+          label: 'Reorder Point',
+          after: `${args.reorder_point} units`,
+        });
+      }
+      if (args.cost_price !== undefined) {
+        changes.push({
+          label: 'Wholesale Cost',
+          after: formatINR(Number(args.cost_price)),
+        });
+      }
+      if (args.preferred_supplier_id !== undefined) {
+        const sup = suppliersById[Number(args.preferred_supplier_id)];
+        changes.push({
+          label: 'Preferred Supplier',
+          after: sup ? sup.name : `Supplier #${args.preferred_supplier_id}`,
+        });
+      }
+    } else if (tool === 'reply_to_review') {
+      if (rev) {
+        changes.push({
+          label: 'Customer Review',
+          after: `${rev.customer_name} (${rev.rating}★) — "${rev.title}: ${rev.comment.slice(0, 120)}${rev.comment.length > 120 ? '…' : ''}"`,
+        });
+      }
+      if (args.reply !== undefined) {
+        changes.push({
+          label: 'Proposed Official Reply',
+          after: String(args.reply),
+        });
+      }
+    } else if (tool === 'moderate_review') {
+      if (rev) {
+        changes.push({
+          label: 'Customer Review',
+          after: `${rev.customer_name} (${rev.rating}★) — "${rev.title}"`,
+        });
+      }
+      if (args.is_visible !== undefined) {
+        changes.push({
+          label: 'Storefront Visibility',
+          before: rev ? (rev.is_visible ? 'Visible' : 'Hidden') : undefined,
+          after: args.is_visible ? 'Visible' : 'Hidden',
+        });
+      }
+    } else if (tool === 'delete_review') {
+      changes.push({
+        label: 'Action',
+        after: rev
+          ? `Permanently delete ${rev.customer_name}'s ${rev.rating}★ review on "${rev.product_name}"`
+          : 'Permanently delete customer review from storefront',
+      });
+    } else if (tool === 'delete_product' && prod) {
       changes.push({
         label: 'Action',
         after: `Permanently remove "${prod.name}" (${prod.sku}) from storefront`,
@@ -517,6 +802,8 @@ export function VendorAssistantView() {
       isDestructive,
       prod,
       ord,
+      rev,
+      po,
       thumbUrl,
       changes,
     };
@@ -524,20 +811,22 @@ export function VendorAssistantView() {
 
   const quickPrompts = [
     {
+      title: 'AI Restock Planner',
+      prompt:
+        'Analyze my inventory health for stockout risks and create purchase orders for all critical or low-stock products that do not already have incoming stock.',
+    },
+    {
+      title: 'Sentiment & Review Replies',
+      prompt:
+        'Summarize customer sentiment across our store and draft replies to the 3 most recent unanswered negative reviews.',
+    },
+    {
       title: 'Store Performance',
       prompt: 'Summarize our sales revenue and low-stock products.',
     },
     {
       title: 'Hybrid RAG Policy',
       prompt: 'What is our return policy for opened air fryers?',
-    },
-    {
-      title: 'HITL Price Update',
-      prompt: 'Update Cast Iron Skillet HK-CKW-001 price to ₹2,099.',
-    },
-    {
-      title: 'HITL Order Fulfillment',
-      prompt: 'Check our latest confirmed order and mark it as shipped.',
     },
   ];
 
@@ -649,7 +938,10 @@ export function VendorAssistantView() {
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
               >
                 <AlertTriangle className="h-3.5 w-3.5" />
-                <span>1 Pending Approval</span>
+                <span>
+                  {pendingActions.length} Pending Approval
+                  {pendingActions.length === 1 ? '' : 's'}
+                </span>
               </button>
             )}
             {latestTelemetry && (
@@ -811,7 +1103,8 @@ export function VendorAssistantView() {
                         Manager Approval Required
                       </span>
                       <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
-                        HITL Paused
+                        {pendingActions.length}{' '}
+                        {pendingActions.length === 1 ? 'Action' : 'Actions'} • HITL Paused
                       </span>
                     </div>
 
@@ -884,11 +1177,31 @@ export function VendorAssistantView() {
                                     {formatOrderCode(info.ord.id)}
                                   </span>
                                 )}
+                                {info.po && (
+                                  <span className="rounded bg-sky-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-sky-800">
+                                    {info.po.po_number}
+                                  </span>
+                                )}
+                                {info.rev && (
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-800">
+                                    {info.rev.rating}★ • {info.rev.sentiment}
+                                  </span>
+                                )}
                               </div>
 
                               {info.prod && (
                                 <p className="mt-1 text-sm font-bold text-slate-900">
                                   {info.prod.name}
+                                </p>
+                              )}
+                              {!info.prod && info.po && (
+                                <p className="mt-1 text-sm font-bold text-slate-900">
+                                  {info.po.product_name}
+                                </p>
+                              )}
+                              {!info.prod && !info.po && info.rev && (
+                                <p className="mt-1 text-sm font-bold text-slate-900">
+                                  {info.rev.product_name}
                                 </p>
                               )}
                               {info.ord && (
@@ -972,7 +1285,12 @@ export function VendorAssistantView() {
                           ) : (
                             <Check className="h-3.5 w-3.5" />
                           )}
-                          <span>Approve &amp; Execute</span>
+                          <span>
+                            Approve &amp; Execute
+                            {pendingActions.length > 1
+                              ? ` (${pendingActions.length})`
+                              : ''}
+                          </span>
                         </button>
                       </div>
                     </div>

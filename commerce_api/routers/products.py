@@ -261,10 +261,20 @@ async def delete_product(
         )
 
     product_name = product.name
+    product_sku = product.sku
     await db.delete(product)
     await db.commit()
+
+    await create_and_push_vendor_notification(
+        db,
+        vendor_id=vendor.id,
+        order_id=None,
+        title=f"Product Deleted • {product_name}",
+        message=f"Removed {product_sku} from your storefront catalog.",
+        event_type="product_deleted",
+    )
     return DeleteResponse(
         deleted=True,
         product_id=id,
-        message=f"Product '{product_name}' (ID {id}) has been deleted.",
+        message=f"Product '{product_name}' ({product_sku}) has been deleted.",
     )

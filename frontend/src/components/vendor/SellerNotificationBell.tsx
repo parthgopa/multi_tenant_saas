@@ -3,9 +3,13 @@ import {
   AlertTriangle,
   Bell,
   CheckCheck,
+  PackageCheck,
   Pencil,
   PlusCircle,
   ShoppingBag,
+  Star,
+  Trash2,
+  Truck,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -17,7 +21,14 @@ import type { NotificationItem } from '../../types/api';
 
 interface Props {
   onNavigate?: (
-    section: 'overview' | 'products' | 'orders' | 'assistant' | 'governance'
+    section:
+      | 'overview'
+      | 'products'
+      | 'inventory'
+      | 'orders'
+      | 'reviews'
+      | 'assistant'
+      | 'governance'
   ) => void;
 }
 
@@ -115,18 +126,44 @@ export function SellerNotificationBell({ onNavigate }: Props) {
     setOpen(false);
     if (!onNavigate) return;
     if (n.event_type === 'new_order') onNavigate('orders');
-    else onNavigate('products');
+    else if (
+      n.event_type === 'po_created' ||
+      n.event_type === 'po_received' ||
+      n.event_type === 'low_stock'
+    ) {
+      onNavigate('inventory');
+    } else if (
+      n.event_type === 'new_review' ||
+      n.event_type === 'negative_review'
+    ) {
+      onNavigate('reviews');
+    } else onNavigate('products');
   };
 
   const renderIcon = (eventType: string) => {
     if (eventType === 'new_order') {
       return <ShoppingBag className="h-4 w-4 text-emerald-600" />;
     }
+    if (eventType === 'po_created') {
+      return <Truck className="h-4 w-4 text-sky-600" />;
+    }
+    if (eventType === 'po_received') {
+      return <PackageCheck className="h-4 w-4 text-emerald-600" />;
+    }
+    if (eventType === 'new_review') {
+      return <Star className="h-4 w-4 fill-amber-400 text-amber-500" />;
+    }
+    if (eventType === 'negative_review') {
+      return <AlertTriangle className="h-4 w-4 text-rose-600" />;
+    }
     if (eventType === 'low_stock') {
       return <AlertTriangle className="h-4 w-4 text-amber-600" />;
     }
     if (eventType === 'product_created') {
       return <PlusCircle className="h-4 w-4 text-indigo-600" />;
+    }
+    if (eventType === 'product_deleted') {
+      return <Trash2 className="h-4 w-4 text-rose-600" />;
     }
     return <Pencil className="h-4 w-4 text-sky-600" />;
   };
@@ -144,7 +181,7 @@ export function SellerNotificationBell({ onNavigate }: Props) {
           <span className="hidden sm:inline">Alerts</span>
           {unreadCount > 0 && (
             <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
-              {unreadCount > 9 ? '9+' : unreadCount}
+              {unreadCount > 50 ? '50+' : unreadCount}
             </span>
           )}
         </button>
@@ -157,7 +194,7 @@ export function SellerNotificationBell({ onNavigate }: Props) {
                   Store Alerts
                 </span>
                 <span className="text-[10px] text-slate-400">
-                  New orders • Low stock • Catalog updates
+                  Orders • Restock POs • Reviews • Low stock
                 </span>
               </div>
               {unreadCount > 0 && (

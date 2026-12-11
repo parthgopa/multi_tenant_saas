@@ -69,6 +69,25 @@ async def init_db() -> None:
                 "CREATE UNIQUE INDEX IF NOT EXISTS ix_products_public_id ON products (public_id);"
             )
         )
+        # Idempotent schema migrations for Smart Inventory & Suppliers
+        await conn.execute(
+            text(
+                "ALTER TABLE products ADD COLUMN IF NOT EXISTS reorder_point INTEGER NOT NULL DEFAULT 10;"
+            )
+        )
+        await conn.execute(
+            text("ALTER TABLE products ADD COLUMN IF NOT EXISTS cost_price NUMERIC(10, 2);")
+        )
+        await conn.execute(
+            text(
+                "UPDATE products SET cost_price = ROUND(price * 0.60, 2) WHERE cost_price IS NULL;"
+            )
+        )
+        await conn.execute(
+            text(
+                "ALTER TABLE products ADD COLUMN IF NOT EXISTS preferred_supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL;"
+            )
+        )
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

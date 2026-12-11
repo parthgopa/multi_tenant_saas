@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Bot,
+  Boxes,
   Cpu,
   LayoutDashboard,
   LogOut,
@@ -10,18 +11,28 @@ import {
   Shield,
   ShoppingBag,
   ShoppingCart,
+  Star,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { formatINR } from '../lib/format';
 import { VendorOverviewView } from '../components/vendor/VendorOverviewView';
 import { VendorProductsView } from '../components/vendor/VendorProductsView';
+import { VendorInventoryView } from '../components/vendor/VendorInventoryView';
 import { VendorOrdersView } from '../components/vendor/VendorOrdersView';
+import { VendorReviewsView } from '../components/vendor/VendorReviewsView';
 import { VendorAssistantView } from '../components/vendor/VendorAssistantView';
 import { VendorGovernanceView } from '../components/vendor/VendorGovernanceView';
 import { SellerNotificationBell } from '../components/vendor/SellerNotificationBell';
 
-type SellerSection = 'overview' | 'products' | 'orders' | 'assistant' | 'governance';
+type SellerSection =
+  | 'overview'
+  | 'products'
+  | 'inventory'
+  | 'orders'
+  | 'reviews'
+  | 'assistant'
+  | 'governance';
 
 const NAV_ITEMS: Array<{
   id: SellerSection;
@@ -30,7 +41,9 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'products', label: 'Products', icon: Package },
+  { id: 'inventory', label: 'Inventory & Restock', icon: Boxes },
   { id: 'orders', label: 'Orders', icon: ShoppingCart },
+  { id: 'reviews', label: 'Reviews & Sentiment', icon: Star },
   { id: 'assistant', label: 'AI Operations Co-Pilot', icon: Bot },
   { id: 'governance', label: 'MCP & AI Governance', icon: Shield },
 ];
@@ -41,6 +54,12 @@ export function VendorDashboardPage() {
 
   const [section, setSection] = useState<SellerSection>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [pendingAiPrompt, setPendingAiPrompt] = useState<string | null>(null);
+
+  const handleAskAi = (prompt: string) => {
+    setPendingAiPrompt(prompt);
+    setSection('assistant');
+  };
 
   if (!vendor) return null;
 
@@ -204,8 +223,15 @@ export function VendorDashboardPage() {
               <VendorOverviewView onNavigate={setSection} />
             )}
             {section === 'products' && <VendorProductsView />}
+            {section === 'inventory' && <VendorInventoryView onAskAi={handleAskAi} />}
             {section === 'orders' && <VendorOrdersView />}
-            {section === 'assistant' && <VendorAssistantView />}
+            {section === 'reviews' && <VendorReviewsView onAskAi={handleAskAi} />}
+            {section === 'assistant' && (
+              <VendorAssistantView
+                initialPrompt={pendingAiPrompt}
+                onInitialPromptConsumed={() => setPendingAiPrompt(null)}
+              />
+            )}
             {section === 'governance' && <VendorGovernanceView />}
           </div>
         </main>

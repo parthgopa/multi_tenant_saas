@@ -19,7 +19,16 @@ import { formatINR, formatOrderCode } from '../../lib/format';
 import type { AnalyticsSummary, Order } from '../../types/api';
 
 interface Props {
-  onNavigate: (section: 'overview' | 'products' | 'orders' | 'assistant' | 'governance') => void;
+  onNavigate: (
+    section:
+      | 'overview'
+      | 'products'
+      | 'inventory'
+      | 'orders'
+      | 'reviews'
+      | 'assistant'
+      | 'governance'
+  ) => void;
 }
 
 const STATUS_BADGE: Record<string, string> = {
