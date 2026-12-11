@@ -14,12 +14,19 @@ from auth import (
     create_customer_token,
     decode_access_token,
     get_current_customer,
+    get_current_vendor,
     hash_password,
     verify_password,
 )
 from database import get_db
 from models import Customer, Notification, Order, OrderItem, Payment, Policy, Product, Vendor
-from ws_notifications import create_and_push_notification, notification_hub
+from ws_notifications import (
+    create_and_push_notification,
+    create_and_push_vendor_notification,
+    format_order_code,
+    notification_hub,
+    summarize_product_names,
+)
 
 router = APIRouter(prefix="/api/store", tags=["Storefront"])
 ws_router = APIRouter(tags=["Notifications WebSocket"])
@@ -62,14 +69,22 @@ class StoreVendorItem(BaseModel):
 
 class StoreProductItem(BaseModel):
     id: int
+    public_id: str
     vendor_id: int
     vendor_name: str
     sku: str
     name: str
     description: str
     category: str
+    image_url: Optional[str] = None
+    mrp: Optional[Decimal] = None
+    discount_percent: int = 0
     price: Decimal
     stock_quantity: int
+
+
+class StoreProductDetailResponse(StoreProductItem):
+    policies: List["StorePolicyItem"] = Field(default_factory=list)
 
 
 class CartCheckoutItem(BaseModel):
@@ -242,17 +257,82 @@ async def list_storefront_products(
     return [
         StoreProductItem(
             id=p.id,
+            public_id=p.public_id,
             vendor_id=p.vendor_id,
             vendor_name=p.vendor.name,
             sku=p.sku,
             name=p.name,
             description=p.description,
             category=p.category,
+            image_url=p.image_url,
+            mrp=p.mrp or p.price,
+            discount_percent=p.discount_percent or 0,
             price=p.price,
             stock_quantity=p.stock_quantity,
         )
         for p in products
     ]
+
+
+@router.get("/products/{identifier}", response_model=StoreProductDetailResponse)
+async def get_storefront_product_detail(
+    identifier: str,
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = (
+        select(Product)
+        .options(selectinload(Product.vendor))
+        .where(Product.is_active.is_(True))
+    )
+    if identifier.isdigit():
+        stmt = stmt.where(
+            (Product.public_id == identifier) | (Product.id == int(identifier))
+        )
+    else:
+        stmt = stmt.where(Product.public_id == identifier)
+
+    res = await db.execute(stmt)
+    p = res.scalar_one_or_none()
+    if p is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Product not found.",
+        )
+
+    pol_res = await db.execute(
+        select(Policy)
+        .options(selectinload(Policy.vendor))
+        .where(Policy.vendor_id == p.vendor_id)
+        .order_by(Policy.id.asc())
+    )
+    policies = [
+        StorePolicyItem(
+            id=pol.id,
+            vendor_id=pol.vendor_id,
+            vendor_name=pol.vendor.name,
+            policy_type=pol.policy_type,
+            title=pol.title,
+            content=pol.content,
+        )
+        for pol in pol_res.scalars().all()
+    ]
+
+    return StoreProductDetailResponse(
+        id=p.id,
+        public_id=p.public_id,
+        vendor_id=p.vendor_id,
+        vendor_name=p.vendor.name,
+        sku=p.sku,
+        name=p.name,
+        description=p.description,
+        category=p.category,
+        image_url=p.image_url,
+        mrp=p.mrp or p.price,
+        discount_percent=p.discount_percent or 0,
+        price=p.price,
+        stock_quantity=p.stock_quantity,
+        policies=policies,
+    )
 
 
 @router.get("/policies", response_model=List[StorePolicyItem])
@@ -381,7 +461,7 @@ async def checkout_cart(
                 order_id=order.id,
                 transaction_id=txn_id,
                 amount=order_total,
-                currency="USD",
+                currency="INR",
                 payment_method=payload.payment_method,
                 status="succeeded",
             )
@@ -389,7 +469,15 @@ async def checkout_cart(
 
         vendor.balance = (vendor.balance + order_total).quantize(Decimal("0.01"))
         grand_total += order_total
-        notif_queue.append((order.id, vendor.name, order_total, len(line_responses)))
+        item_names = [li.product_name for li in line_responses]
+        low_stock_hits = [
+            (prod.name, prod.sku, prod.stock_quantity)
+            for prod, _ in vendor_items
+            if prod.stock_quantity <= 5
+        ]
+        notif_queue.append(
+            (order.id, vendor_id, vendor.name, order_total, total_units, item_names, low_stock_hits)
+        )
 
         created_orders.append(
             CustomerOrderItem(
@@ -408,22 +496,41 @@ async def checkout_cart(
 
     await db.commit()
 
-    # Persist & push WebSocket notifications for each placed order
-    for oid, vname, amt, item_count in notif_queue:
+    # Persist & push WebSocket notifications for shopper + seller (including low-stock alerts)
+    for oid, vid, vname, amt, units, item_names, low_stock_hits in notif_queue:
+        code = format_order_code(oid)
+        item_summary = summarize_product_names(item_names)
         await create_and_push_notification(
             db,
             customer_email=customer.email,
             order_id=oid,
-            title=f"Order #{oid} Placed",
-            message=f"Confirmed {item_count} item(s) from {vname} for ${amt:.2f}.",
+            title=f"Order Confirmed • {item_summary}",
+            message=f"{code} from {vname} confirmed ({units} unit(s) • ₹{amt:,.0f}).",
             event_type="order_placed",
         )
+        await create_and_push_vendor_notification(
+            db,
+            vendor_id=vid,
+            order_id=oid,
+            title=f"New Order • {item_summary}",
+            message=f"{customer.full_name} placed {code} ({units} unit(s) • ₹{amt:,.0f}).",
+            event_type="new_order",
+        )
+        for pname, psku, qty_left in low_stock_hits:
+            await create_and_push_vendor_notification(
+                db,
+                vendor_id=vid,
+                order_id=None,
+                title=f"Low Stock Alert • {pname}",
+                message=f"Only {qty_left} unit(s) remaining after {code} ({psku}).",
+                event_type="low_stock",
+            )
 
     order_word = "order" if len(created_orders) == 1 else "orders"
     return CheckoutResponse(
         orders=created_orders,
         total_charged=grand_total,
-        message=f"Payment confirmed! Placed {len(created_orders)} {order_word} totaling ${grand_total:.2f}.",
+        message=f"Payment confirmed! Placed {len(created_orders)} {order_word} totaling ₹{grand_total:,.2f}.",
     )
 
 
@@ -533,12 +640,14 @@ async def customer_refund_my_order(
 
     await db.commit()
 
+    code = format_order_code(order.id)
+    item_summary = summarize_product_names([li.product_name for li in order.items])
     await create_and_push_notification(
         db,
         customer_email=customer.email,
         order_id=order.id,
-        title=f"Order #{order.id} Refunded",
-        message=f"Full refund of ${order.total_amount:.2f} for your entire Order #{order.id} has been processed.",
+        title=f"Refund Issued • {item_summary}",
+        message=f"Full refund of ₹{order.total_amount:,.0f} for {item_summary} ({code}) has been processed.",
         event_type="order_refunded",
     )
 
@@ -546,7 +655,7 @@ async def customer_refund_my_order(
         order_id=order.id,
         status="refunded",
         refunded_amount=order.total_amount,
-        message=f"Full refund of ${order.total_amount:.2f} for entire Order #{order.id} has been processed.",
+        message=f"Full refund of ₹{order.total_amount:,.0f} for {item_summary} ({code}) has been processed.",
     )
 
 
@@ -611,3 +720,72 @@ async def customer_notifications_ws(websocket: WebSocket, token: str = Query(...
         notification_hub.disconnect(email, websocket)
     except Exception:
         notification_hub.disconnect(email, websocket)
+
+
+# --- Seller Notifications REST + Live WebSocket ---
+
+
+@router.get(
+    "/vendor-notifications",
+    response_model=NotificationListResponse,
+    include_in_schema=False,
+)
+async def list_vendor_notifications(
+    vendor: Vendor = Depends(get_current_vendor),
+    db: AsyncSession = Depends(get_db),
+):
+    channel = f"vendor:{vendor.id}"
+    result = await db.execute(
+        select(Notification)
+        .where(Notification.customer_email == channel)
+        .order_by(desc(Notification.id))
+        .limit(35)
+    )
+    rows = list(result.scalars().all())
+    unread = sum(1 for r in rows if not r.is_read)
+    return NotificationListResponse(
+        unread_count=unread,
+        notifications=[NotificationItem.model_validate(r) for r in rows],
+    )
+
+
+@router.post("/vendor-notifications/read-all", include_in_schema=False)
+async def mark_all_vendor_notifications_read(
+    vendor: Vendor = Depends(get_current_vendor),
+    db: AsyncSession = Depends(get_db),
+):
+    channel = f"vendor:{vendor.id}"
+    await db.execute(
+        update(Notification)
+        .where(
+            Notification.customer_email == channel,
+            Notification.is_read.is_(False),
+        )
+        .values(is_read=True)
+    )
+    await db.commit()
+    return {"ok": True}
+
+
+@ws_router.websocket("/ws/vendor-notifications")
+async def vendor_notifications_ws(websocket: WebSocket, token: str = Query(...)):
+    """Real-time WebSocket stream for authenticated seller alerts (new orders, low stock, product events)."""
+    try:
+        payload = decode_access_token(token)
+        vendor_id = payload.get("vendor_id")
+        if not vendor_id:
+            await websocket.close(code=4401)
+            return
+        channel = f"vendor:{int(vendor_id)}"
+    except Exception:
+        await websocket.close(code=4401)
+        return
+
+    await notification_hub.connect(channel, websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        notification_hub.disconnect(channel, websocket)
+    except Exception:
+        notification_hub.disconnect(channel, websocket)

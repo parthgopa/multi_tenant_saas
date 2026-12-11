@@ -41,16 +41,33 @@ export interface StoreVendorItem {
   slug: string;
 }
 
+export interface StorePolicyItem {
+  id: number;
+  vendor_id: number;
+  vendor_name: string;
+  policy_type: string;
+  title: string;
+  content: string;
+}
+
 export interface StoreProductItem {
   id: number;
+  public_id: string;
   vendor_id: number;
   vendor_name: string;
   sku: string;
   name: string;
   description: string;
   category: string;
+  image_url: string | null;
+  mrp: string | null;
+  discount_percent: number;
   price: string;
   stock_quantity: number;
+}
+
+export interface StoreProductDetail extends StoreProductItem {
+  policies: StorePolicyItem[];
 }
 
 export interface CartItem {
@@ -102,10 +119,28 @@ export interface CheckoutResponse {
   message: string;
 }
 
+export interface AiTelemetryTool {
+  name: string;
+  type: 'retriever' | 'read_tool' | 'write_tool' | 'tool' | string;
+}
+
+export interface AiTelemetry {
+  model: string;
+  latency_ms: number;
+  vendor_id?: number | string;
+  guardrail_status: 'passed' | 'blocked' | string;
+  xml_sandboxed: boolean;
+  hitl_checkpoint?: boolean;
+  postgres_checkpointed?: boolean;
+  langfuse_traced: boolean;
+  tools_invoked: AiTelemetryTool[];
+}
+
 export interface CustomerChatResponse {
   status: string;
   response: string;
   actions_taken: string[];
+  telemetry?: AiTelemetry | null;
 }
 
 export interface McpKeyInfo {
@@ -127,11 +162,15 @@ export interface McpToolInfo {
 
 export interface Product {
   id: number;
+  public_id: string;
   vendor_id: number;
   sku: string;
   name: string;
   description: string;
   category: string;
+  image_url: string | null;
+  mrp: string | null;
+  discount_percent: number;
   price: string;
   stock_quantity: number;
   is_active: boolean;
@@ -190,6 +229,7 @@ export interface ChatResponse {
   response: string;
   pending_actions: PendingAction[];
   tool_trace: PendingAction[];
+  telemetry?: AiTelemetry | null;
 }
 
 export interface ThreadMessage {
@@ -212,6 +252,9 @@ export interface ProductCreatePayload {
   name: string;
   description: string;
   category: string;
+  image_url?: string | null;
+  mrp?: number;
+  discount_percent?: number;
   price: number;
   stock_quantity: number;
 }
@@ -220,6 +263,9 @@ export interface ProductUpdatePayload {
   name?: string;
   description?: string;
   category?: string;
+  image_url?: string | null;
+  mrp?: number;
+  discount_percent?: number;
   price?: number;
   stock_quantity?: number;
 }
@@ -234,4 +280,38 @@ export interface PaymentResponse {
   payment_method: string;
   status: string;
   created_at: string;
+}
+
+export interface RagStat {
+  vendor_id: number | null;
+  doc_type: string;
+  doc_count: number;
+}
+
+export interface RagSearchHit {
+  doc_type: string;
+  source_key: string;
+  title: string;
+  content: string;
+  metadata: Record<string, unknown>;
+  semantic_score: number;
+  keyword_score: number;
+  hybrid_rrf_score: number;
+}
+
+export interface RagTestResponse {
+  query: string;
+  vendor_id: number | null;
+  mode: 'knowledge' | 'tools';
+  embedding_model: string;
+  fusion: string;
+  results: RagSearchHit[];
+}
+
+export interface ServiceHealth {
+  name: string;
+  port: number;
+  url: string;
+  online: boolean;
+  latencyMs: number | null;
 }

@@ -14,6 +14,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { ApiError, checkoutCustomerCart } from '../lib/api';
+import { formatINR, resolveImageUrl } from '../lib/format';
 
 export function CartDrawer() {
   const { items, isOpen, subtotal, closeCart, updateQty, removeItem, clearCart } =
@@ -119,16 +120,25 @@ export function CartDrawer() {
                   key={product.id}
                   className="flex items-start justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5"
                 >
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[11px] font-semibold uppercase tracking-wide text-indigo-600">
-                      {product.vendor_name}
-                    </p>
-                    <p className="truncate text-sm font-semibold text-slate-900">
-                      {product.name}
-                    </p>
-                    <p className="mt-0.5 text-xs font-medium text-slate-600">
-                      ${Number(product.price).toFixed(2)} each
-                    </p>
+                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                    {product.image_url && (
+                      <img
+                        src={resolveImageUrl(product.image_url) || undefined}
+                        alt={product.name}
+                        className="h-12 w-12 shrink-0 rounded-lg border border-slate-200 bg-white object-cover"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-indigo-600">
+                        {product.vendor_name}
+                      </p>
+                      <p className="truncate text-sm font-semibold text-slate-900">
+                        {product.name}
+                      </p>
+                      <p className="mt-0.5 text-xs font-medium text-slate-600">
+                        {formatINR(product.price)} each
+                      </p>
+                    </div>
                   </div>
 
                   <div className="flex flex-col items-end gap-2">
@@ -183,7 +193,7 @@ export function CartDrawer() {
             <div className="mb-3 flex items-center justify-between text-sm">
               <span className="font-medium text-slate-600">Order Total</span>
               <span className="text-lg font-bold text-slate-900">
-                ${subtotal.toFixed(2)}
+                {formatINR(subtotal)}
               </span>
             </div>
 
@@ -217,7 +227,7 @@ export function CartDrawer() {
                   className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-60"
                 >
                   {paying && <Loader2 className="h-4 w-4 animate-spin" />}
-                  <span>Pay ${subtotal.toFixed(2)} &amp; Place Order</span>
+                  <span>Pay {formatINR(subtotal)} &amp; Place Order</span>
                 </button>
               </div>
             ) : (

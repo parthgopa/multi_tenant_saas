@@ -19,7 +19,12 @@ from schemas import (
     PaymentResponse,
     RefundResponse,
 )
-from ws_notifications import create_and_push_notification
+from ws_notifications import (
+    create_and_push_notification,
+    create_and_push_vendor_notification,
+    format_order_code,
+    summarize_product_names,
+)
 
 router = APIRouter(tags=["Orders & Payments"])
 
@@ -87,6 +92,25 @@ async def create_order(
         )
     )
     await db.commit()
+
+    code = format_order_code(order.id)
+    await create_and_push_vendor_notification(
+        db,
+        vendor_id=vendor.id,
+        order_id=order.id,
+        title=f"New Order • {product.name}",
+        message=f"{payload.customer_name} ordered {payload.quantity} unit(s) ({code}) for ₹{total_amount:,.0f}.",
+        event_type="new_order",
+    )
+    if product.stock_quantity <= 5:
+        await create_and_push_vendor_notification(
+            db,
+            vendor_id=vendor.id,
+            order_id=None,
+            title=f"Low Stock Alert • {product.name}",
+            message=f"Only {product.stock_quantity} unit(s) left in stock ({product.sku}).",
+            event_type="low_stock",
+        )
 
     loaded = await db.execute(
         select(Order).options(selectinload(Order.items)).where(Order.id == order.id)
@@ -172,7 +196,9 @@ async def charge_order_payment(
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
-        select(Order).where(Order.id == payload.order_id, Order.vendor_id == vendor.id)
+        select(Order)
+        .options(selectinload(Order.items))
+        .where(Order.id == payload.order_id, Order.vendor_id == vendor.id)
     )
     order = result.scalar_one_or_none()
     if order is None:
@@ -192,7 +218,7 @@ async def charge_order_payment(
         order_id=order.id,
         transaction_id=txn_id,
         amount=order.total_amount,
-        currency="USD",
+        currency="INR",
         payment_method=payload.payment_method,
         status="succeeded",
     )
@@ -203,12 +229,14 @@ async def charge_order_payment(
     await db.commit()
     await db.refresh(payment)
 
+    code = format_order_code(order.id)
+    item_summary = summarize_product_names([i.product_name for i in order.items])
     await create_and_push_notification(
         db,
         customer_email=order.customer_email,
         order_id=order.id,
-        title=f"Order #{order.id} Confirmed",
-        message=f"Payment of ${order.total_amount:.2f} was confirmed by {vendor.name}.",
+        title=f"Order Confirmed • {item_summary}",
+        message=f"Payment of ₹{order.total_amount:,.0f} for {code} was confirmed by {vendor.name}.",
         event_type="status_updated",
     )
     return payment
@@ -257,17 +285,28 @@ async def update_order_status(
     await db.commit()
     await db.refresh(order)
 
+    code = format_order_code(order.id)
+    item_summary = summarize_product_names([i.product_name for i in order.items])
     stage_labels = {
-        "paid": ("Order Confirmed", f"{vendor.name} confirmed Order #{order.id}."),
-        "shipped": ("Order Shipped", f"Great news! {vendor.name} shipped Order #{order.id}."),
-        "delivered": ("Order Delivered", f"Order #{order.id} from {vendor.name} has been delivered."),
+        "paid": (
+            f"Confirmed • {item_summary}",
+            f"{vendor.name} confirmed your order {code}.",
+        ),
+        "shipped": (
+            f"Shipped • {item_summary}",
+            f"Great news! {vendor.name} shipped {item_summary} ({code}).",
+        ),
+        "delivered": (
+            f"Delivered • {item_summary}",
+            f"{item_summary} ({code}) from {vendor.name} has been delivered.",
+        ),
     }
     title, msg = stage_labels[payload.status]
     await create_and_push_notification(
         db,
         customer_email=order.customer_email,
         order_id=order.id,
-        title=f"#{order.id} • {title}",
+        title=title,
         message=msg,
         event_type="status_updated",
     )
@@ -345,12 +384,14 @@ async def refund_order(
     await db.commit()
     await db.refresh(vendor)
 
+    code = format_order_code(order.id)
+    item_summary = summarize_product_names([i.product_name for i in order.items])
     await create_and_push_notification(
         db,
         customer_email=order.customer_email,
         order_id=order.id,
-        title=f"Order #{order.id} Refunded",
-        message=f"Full refund of ${order.total_amount:.2f} for Order #{order.id} was issued by {vendor.name}.",
+        title=f"Refund Issued • {item_summary}",
+        message=f"Full refund of ₹{order.total_amount:,.0f} for {item_summary} ({code}) was issued by {vendor.name}.",
         event_type="order_refunded",
     )
 
@@ -359,5 +400,5 @@ async def refund_order(
         status=order.status,
         refunded_amount=order.total_amount,
         updated_vendor_balance=vendor.balance,
-        message=f"Entire Order #{order.id} refunded for ${order.total_amount}. Updated vendor balance: ${vendor.balance}.",
+        message=f"Entire order {code} ({item_summary}) refunded for ₹{order.total_amount:,.0f}. Updated vendor balance: ₹{vendor.balance:,.0f}.",
     )

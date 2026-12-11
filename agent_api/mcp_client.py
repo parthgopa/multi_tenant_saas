@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+import httpx
 from dotenv import load_dotenv
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
@@ -10,11 +11,12 @@ from fastmcp.client.transports import StreamableHttpTransport
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 MCP_GATEWAY_URL = os.getenv("MCP_GATEWAY_URL", "http://localhost:8011/mcp")
+MCP_GATEWAY_ADMIN_BASE = MCP_GATEWAY_URL.rsplit("/mcp", 1)[0]
 
-# Fallback vendor_id -> seeded MCP API key mapping (for convenience when caller passes vendor_id)
+# Fallback vendor_id -> known MCP API key mapping; dynamically resolves any other vendor via /admin/keys/ensure
 DEFAULT_VENDOR_MCP_KEYS = {
     1: "mcp_live_apex_001",
-    2: "mcp_live_urban_002",
+    4: "mcp_live_v4_7c7d804e7fe5d748",
 }
 
 
@@ -22,11 +24,23 @@ def resolve_mcp_api_key(vendor_id: int, explicit_key: str | None = None) -> str:
     if explicit_key:
         return explicit_key
     key = DEFAULT_VENDOR_MCP_KEYS.get(vendor_id)
-    if not key:
-        raise ValueError(
-            f"No default MCP API key mapped for vendor_id={vendor_id}. Provide mcp_api_key explicitly."
+    if key:
+        return key
+    try:
+        resp = httpx.post(
+            f"{MCP_GATEWAY_ADMIN_BASE}/admin/keys/ensure",
+            json={"vendor_id": vendor_id, "vendor_name": f"Vendor {vendor_id}"},
+            timeout=5.0,
         )
-    return key
+        if resp.status_code == 200:
+            resolved = resp.json()["api_key"]
+            DEFAULT_VENDOR_MCP_KEYS[vendor_id] = resolved
+            return resolved
+    except Exception:
+        pass
+    raise ValueError(
+        f"No MCP API key found for vendor_id={vendor_id}. Provide mcp_api_key explicitly."
+    )
 
 
 def _sanitize_json_schema(schema: dict[str, Any]) -> dict[str, Any]:

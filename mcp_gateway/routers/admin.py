@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import McpApiKey, McpAuditLog, get_db
 from openapi_loader import REGISTERED_TOOLS
-from rag_router import index_all_knowledge
+from rag_router import index_all_knowledge, run_hybrid_search_preview
 
 router = APIRouter(prefix="/admin", tags=["Gateway Admin"])
 
@@ -141,6 +141,31 @@ async def rag_index_stats(db: AsyncSession = Depends(get_db)):
     return [dict(r) for r in rows]
 
 
+class RagTestRequest(BaseModel):
+    query: str = Field(..., min_length=1)
+    vendor_id: Optional[int] = Field(default=4)
+    mode: Literal["knowledge", "tools"] = Field(default="knowledge")
+    top_k: int = Field(default=4, ge=1, le=10)
+
+
 @router.post("/rag/reindex", summary="Re-index vendor policies, products, and OpenAPI schemas into pgvector")
 async def trigger_rag_reindex():
     return await index_all_knowledge()
+
+
+@router.post("/rag/test", summary="Run live Hybrid Search (pgvector + tsvector RRF) preview for AI showcase")
+async def test_hybrid_rag(payload: RagTestRequest):
+    results = await run_hybrid_search_preview(
+        query=payload.query,
+        vendor_id=payload.vendor_id,
+        mode=payload.mode,
+        top_k=payload.top_k,
+    )
+    return {
+        "query": payload.query,
+        "vendor_id": payload.vendor_id if payload.mode == "knowledge" else None,
+        "mode": payload.mode,
+        "embedding_model": "gemini-embedding-001 (768 dims)",
+        "fusion": "Reciprocal Rank Fusion (pgvector HNSW cosine + PostgreSQL tsvector GIN)",
+        "results": results,
+    }

@@ -46,8 +46,11 @@ class ProductCreateRequest(BaseModel):
     sku: str = Field(..., min_length=2, max_length=64, description="Unique Stock Keeping Unit code within this vendor.")
     name: str = Field(..., min_length=2, max_length=200, description="Product display name.")
     description: str = Field(..., min_length=5, description="Detailed product description and specifications.")
-    category: str = Field(..., min_length=2, max_length=100, description="Product category (e.g., Laptops, Apparel).")
-    price: Decimal = Field(..., gt=0, description="Unit price in USD.")
+    category: str = Field(..., min_length=2, max_length=100, description="Product category (e.g., Cookware, Small Appliances).")
+    image_url: Optional[str] = Field(default=None, max_length=500, description="Product image URL or local static path.")
+    mrp: Optional[Decimal] = Field(default=None, gt=0, description="Maximum Retail Price (MRP) in INR.")
+    discount_percent: int = Field(default=0, ge=0, le=95, description="Discount percentage (0-95).")
+    price: Decimal = Field(..., gt=0, description="Final display selling price in INR.")
     stock_quantity: int = Field(..., ge=0, description="Initial available inventory count.")
 
 
@@ -59,7 +62,10 @@ class ProductUpdateRequest(BaseModel):
     name: Optional[str] = Field(default=None, min_length=2, max_length=200, description="Updated product display name.")
     description: Optional[str] = Field(default=None, min_length=5, description="Updated product description and specifications.")
     category: Optional[str] = Field(default=None, min_length=2, max_length=100, description="Updated product category.")
-    price: Optional[Decimal] = Field(default=None, gt=0, description="Updated unit price in USD.")
+    image_url: Optional[str] = Field(default=None, max_length=500, description="Updated product image URL.")
+    mrp: Optional[Decimal] = Field(default=None, gt=0, description="Updated MRP in INR.")
+    discount_percent: Optional[int] = Field(default=None, ge=0, le=95, description="Updated discount percentage (0-95).")
+    price: Optional[Decimal] = Field(default=None, gt=0, description="Updated display selling price in INR.")
     stock_quantity: Optional[int] = Field(default=None, ge=0, description="Updated inventory stock quantity.")
 
 
@@ -67,12 +73,16 @@ class ProductResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int = Field(..., description="Unique product ID.")
+    public_id: str = Field(..., description="Auto-generated unique public URL identifier for the product.")
     vendor_id: int = Field(..., description="Owning vendor tenant ID.")
     sku: str = Field(..., description="Product SKU code.")
     name: str = Field(..., description="Product name.")
     description: str = Field(..., description="Product description.")
     category: str = Field(..., description="Product category.")
-    price: Decimal = Field(..., description="Unit price in USD.")
+    image_url: Optional[str] = Field(default=None, description="Product image URL.")
+    mrp: Optional[Decimal] = Field(default=None, description="Maximum Retail Price (MRP) in INR.")
+    discount_percent: int = Field(default=0, description="Discount percentage.")
+    price: Decimal = Field(..., description="Display selling price in INR.")
     stock_quantity: int = Field(..., description="Current inventory count.")
     is_active: bool = Field(..., description="Whether the product is active in the catalog.")
     created_at: datetime = Field(..., description="Creation timestamp.")

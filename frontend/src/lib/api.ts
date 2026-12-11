@@ -16,6 +16,10 @@ import type {
   Product,
   ProductCreatePayload,
   ProductUpdatePayload,
+  RagStat,
+  RagTestResponse,
+  ServiceHealth,
+  StoreProductDetail,
   StoreProductItem,
   StoreVendorItem,
   ThreadStateResponse,
@@ -108,6 +112,14 @@ export async function fetchStoreProducts(params?: {
   );
 }
 
+export async function fetchStoreProductDetail(
+  identifier: string
+): Promise<StoreProductDetail> {
+  return apiRequest<StoreProductDetail>(
+    `${COMMERCE_API_URL}/api/store/products/${encodeURIComponent(identifier)}`
+  );
+}
+
 export async function loginCustomer(
   email: string,
   password: string
@@ -185,6 +197,36 @@ export function getNotificationsWsUrl(token: string): string {
   return `${proto}//${window.location.host}${COMMERCE_API_URL}/ws/notifications?token=${encodeURIComponent(token)}`;
 }
 
+export async function fetchVendorNotifications(
+  vendorToken: string
+): Promise<NotificationListResponse> {
+  return apiRequest<NotificationListResponse>(
+    `${COMMERCE_API_URL}/api/store/vendor-notifications`,
+    { headers: authHeaders(vendorToken) }
+  );
+}
+
+export async function markAllVendorNotificationsRead(
+  vendorToken: string
+): Promise<void> {
+  await apiRequest(`${COMMERCE_API_URL}/api/store/vendor-notifications/read-all`, {
+    method: 'POST',
+    headers: authHeaders(vendorToken),
+  });
+}
+
+export function getVendorNotificationsWsUrl(vendorToken: string): string {
+  if (
+    COMMERCE_API_URL.startsWith('http://') ||
+    COMMERCE_API_URL.startsWith('https://')
+  ) {
+    const wsBase = COMMERCE_API_URL.replace(/^http/, 'ws');
+    return `${wsBase}/ws/vendor-notifications?token=${encodeURIComponent(vendorToken)}`;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}${COMMERCE_API_URL}/ws/vendor-notifications?token=${encodeURIComponent(vendorToken)}`;
+}
+
 export async function sendCustomerSupportMessage(
   customerToken: string,
   message: string,
@@ -258,6 +300,33 @@ export async function updateProduct(
     method: 'PATCH',
     headers: authHeaders(token),
     body: JSON.stringify(payload),
+  });
+}
+
+export async function uploadProductImage(
+  token: string,
+  file: File
+): Promise<{ id: number; image_url: string; filename: string; size_bytes: number }> {
+  const dataBase64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read selected image file.'));
+    reader.readAsDataURL(file);
+  });
+
+  return apiRequest<{
+    id: number;
+    image_url: string;
+    filename: string;
+    size_bytes: number;
+  }>(`${COMMERCE_API_URL}/api/images/upload`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({
+      filename: file.name,
+      content_type: file.type || 'image/jpeg',
+      data_base64: dataBase64,
+    }),
   });
 }
 
@@ -355,12 +424,64 @@ export async function fetchAuditLogs(
   return apiRequest<AuditLog[]>(`${MCP_GATEWAY_URL}/admin/audit-logs?${params.toString()}`);
 }
 
-export async function triggerRagReindex(): Promise<void> {
+export async function triggerRagReindex(): Promise<{
+  total_documents: number;
+  newly_embedded: number;
+  skipped_unchanged: number;
+} | null> {
   try {
-    await apiRequest(`${MCP_GATEWAY_URL}/admin/rag/reindex`, { method: 'POST' });
+    return await apiRequest(`${MCP_GATEWAY_URL}/admin/rag/reindex`, { method: 'POST' });
   } catch {
-    // Non-blocking background sync
+    return null;
   }
+}
+
+export async function fetchRagStats(): Promise<RagStat[]> {
+  return apiRequest<RagStat[]>(`${MCP_GATEWAY_URL}/admin/rag/stats`);
+}
+
+export async function testHybridRag(payload: {
+  query: string;
+  vendor_id?: number | null;
+  mode?: 'knowledge' | 'tools';
+  top_k?: number;
+}): Promise<RagTestResponse> {
+  return apiRequest<RagTestResponse>(`${MCP_GATEWAY_URL}/admin/rag/test`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+async function pingService(
+  name: string,
+  port: number,
+  baseUrl: string
+): Promise<ServiceHealth> {
+  const start = performance.now();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3000);
+  try {
+    const res = await fetch(`${baseUrl}/health`, { signal: controller.signal });
+    clearTimeout(timeout);
+    return {
+      name,
+      port,
+      url: baseUrl,
+      online: res.ok,
+      latencyMs: Math.round(performance.now() - start),
+    };
+  } catch {
+    clearTimeout(timeout);
+    return { name, port, url: baseUrl, online: false, latencyMs: null };
+  }
+}
+
+export async function checkAllServicesHealth(): Promise<ServiceHealth[]> {
+  return Promise.all([
+    pingService('Commerce API', 8010, COMMERCE_API_URL),
+    pingService('MCP Gateway', 8011, MCP_GATEWAY_URL),
+    pingService('LangGraph Agent', 8012, AGENT_API_URL),
+  ]);
 }
 
 export async function sendChatMessage(payload: {

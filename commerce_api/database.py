@@ -34,12 +34,41 @@ class Base(DeclarativeBase):
 
 
 async def init_db() -> None:
-    """Ensure pgvector extension is enabled and create all relational tables."""
+    """Ensure pgvector extension is enabled, create tables, and apply idempotent column migrations."""
     import models  # noqa: F401
 
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
         await conn.run_sync(Base.metadata.create_all)
+        # Idempotent schema migrations for e-commerce product fields
+        await conn.execute(
+            text("ALTER TABLE products ADD COLUMN IF NOT EXISTS image_url VARCHAR(500);")
+        )
+        await conn.execute(
+            text("ALTER TABLE products ADD COLUMN IF NOT EXISTS mrp NUMERIC(10, 2);")
+        )
+        await conn.execute(
+            text(
+                "ALTER TABLE products ADD COLUMN IF NOT EXISTS discount_percent INTEGER NOT NULL DEFAULT 0;"
+            )
+        )
+        await conn.execute(
+            text("UPDATE products SET mrp = price WHERE mrp IS NULL;")
+        )
+        await conn.execute(
+            text("ALTER TABLE products ADD COLUMN IF NOT EXISTS public_id VARCHAR(32);")
+        )
+        await conn.execute(
+            text(
+                "UPDATE products SET public_id = 'prd_' || substr(md5(random()::text || id::text || clock_timestamp()::text), 1, 10) "
+                "WHERE public_id IS NULL OR public_id = '';"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_products_public_id ON products (public_id);"
+            )
+        )
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

@@ -14,6 +14,7 @@ from schemas import (
     ProductStockUpdateRequest,
     ProductUpdateRequest,
 )
+from ws_notifications import create_and_push_vendor_notification
 
 router = APIRouter(tags=["Products"])
 
@@ -43,12 +44,20 @@ async def create_product(
             detail=f"Product with SKU '{payload.sku}' already exists for this vendor.",
         )
 
+    resolved_mrp = payload.mrp if payload.mrp is not None else payload.price
+    resolved_discount = payload.discount_percent
+    if resolved_discount == 0 and resolved_mrp > payload.price:
+        resolved_discount = int(round((1 - float(payload.price) / float(resolved_mrp)) * 100))
+
     product = Product(
         vendor_id=vendor.id,
         sku=payload.sku,
         name=payload.name,
         description=payload.description,
         category=payload.category,
+        image_url=payload.image_url,
+        mrp=resolved_mrp,
+        discount_percent=max(0, min(95, resolved_discount)),
         price=payload.price,
         stock_quantity=payload.stock_quantity,
         is_active=True,
@@ -56,6 +65,24 @@ async def create_product(
     db.add(product)
     await db.commit()
     await db.refresh(product)
+
+    await create_and_push_vendor_notification(
+        db,
+        vendor_id=vendor.id,
+        order_id=None,
+        title=f"New Product Published • {product.name}",
+        message=f"Listed {product.sku} in {product.category} at ₹{product.price:,.0f} ({product.stock_quantity} in stock).",
+        event_type="product_created",
+    )
+    if product.stock_quantity <= 5:
+        await create_and_push_vendor_notification(
+            db,
+            vendor_id=vendor.id,
+            order_id=None,
+            title=f"Low Stock Alert • {product.name}",
+            message=f"Only {product.stock_quantity} unit(s) available for {product.sku}.",
+            event_type="low_stock",
+        )
     return product
 
 
@@ -117,13 +144,44 @@ async def update_product(
         product.description = payload.description.strip()
     if payload.category is not None:
         product.category = payload.category.strip()
+    if payload.image_url is not None:
+        product.image_url = payload.image_url.strip() or None
+    if payload.mrp is not None:
+        product.mrp = payload.mrp
     if payload.price is not None:
         product.price = payload.price
+    if payload.discount_percent is not None:
+        product.discount_percent = payload.discount_percent
+    elif product.mrp is not None and product.mrp > product.price:
+        product.discount_percent = int(
+            round((1 - float(product.price) / float(product.mrp)) * 100)
+        )
+    elif product.mrp is None or product.mrp < product.price:
+        product.mrp = product.price
+        product.discount_percent = 0
     if payload.stock_quantity is not None:
         product.stock_quantity = payload.stock_quantity
 
     await db.commit()
     await db.refresh(product)
+
+    await create_and_push_vendor_notification(
+        db,
+        vendor_id=vendor.id,
+        order_id=None,
+        title=f"Product Updated • {product.name}",
+        message=f"Updated {product.sku} — Display price ₹{product.price:,.0f}, {product.stock_quantity} unit(s) in stock.",
+        event_type="product_updated",
+    )
+    if product.stock_quantity <= 5:
+        await create_and_push_vendor_notification(
+            db,
+            vendor_id=vendor.id,
+            order_id=None,
+            title=f"Low Stock Alert • {product.name}",
+            message=f"Only {product.stock_quantity} unit(s) left in stock ({product.sku}).",
+            event_type="low_stock",
+        )
     return product
 
 
@@ -156,6 +214,24 @@ async def update_product_stock(
     product.stock_quantity = payload.stock_quantity
     await db.commit()
     await db.refresh(product)
+
+    await create_and_push_vendor_notification(
+        db,
+        vendor_id=vendor.id,
+        order_id=None,
+        title=f"Inventory Updated • {product.name}",
+        message=f"Stock for {product.sku} set to {product.stock_quantity} unit(s).",
+        event_type="product_updated",
+    )
+    if product.stock_quantity <= 5:
+        await create_and_push_vendor_notification(
+            db,
+            vendor_id=vendor.id,
+            order_id=None,
+            title=f"Low Stock Alert • {product.name}",
+            message=f"Only {product.stock_quantity} unit(s) left in stock ({product.sku}).",
+            event_type="low_stock",
+        )
     return product
 
 

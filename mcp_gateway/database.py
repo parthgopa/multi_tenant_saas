@@ -76,12 +76,6 @@ DEFAULT_VENDOR_KEYS = [
         "api_key": "mcp_live_apex_001",
         "permission": "read_write",
     },
-    {
-        "vendor_id": 2,
-        "vendor_name": "Urban Threads",
-        "api_key": "mcp_live_urban_002",
-        "permission": "read_write",
-    },
 ]
 
 

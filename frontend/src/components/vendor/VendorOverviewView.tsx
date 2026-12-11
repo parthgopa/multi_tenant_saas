@@ -4,7 +4,7 @@ import {
   ArrowRight,
   Bot,
   CreditCard,
-  DollarSign,
+  IndianRupee,
   Loader2,
   Package,
   ShoppingCart,
@@ -15,6 +15,7 @@ import {
   fetchAnalyticsSummary,
   fetchOrders,
 } from '../../lib/api';
+import { formatINR, formatOrderCode } from '../../lib/format';
 import type { AnalyticsSummary, Order } from '../../types/api';
 
 interface Props {
@@ -101,13 +102,13 @@ export function VendorOverviewView({ onNavigate }: Props) {
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
             <div className="flex items-center justify-between text-xs font-medium text-slate-500">
               <span>Available Balance</span>
-              <DollarSign className="h-4 w-4 text-emerald-600" />
+              <IndianRupee className="h-4 w-4 text-emerald-600" />
             </div>
             <p className="mt-2 text-2xl font-bold text-slate-900">
-              ${Number(summary.current_balance).toFixed(2)}
+              {formatINR(summary.current_balance)}
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Refunded: ${Number(summary.total_refunded_amount).toFixed(2)}
+              Refunded: {formatINR(summary.total_refunded_amount)}
             </p>
           </div>
 
@@ -117,7 +118,7 @@ export function VendorOverviewView({ onNavigate }: Props) {
               <CreditCard className="h-4 w-4 text-indigo-600" />
             </div>
             <p className="mt-2 text-2xl font-bold text-slate-900">
-              ${Number(summary.gross_paid_revenue).toFixed(2)}
+              {formatINR(summary.gross_paid_revenue)}
             </p>
             <p className="mt-1 text-xs text-slate-500">
               {summary.paid_orders} active paid order(s)
@@ -180,7 +181,7 @@ export function VendorOverviewView({ onNavigate }: Props) {
               {recentOrders.map((o) => (
                 <tr key={o.id} className="hover:bg-slate-50">
                   <td className="px-3 py-2.5 font-mono font-semibold text-slate-900">
-                    #{o.id}
+                    {formatOrderCode(o.id)}
                   </td>
                   <td className="px-3 py-2.5">
                     <span className="font-medium text-slate-800">{o.customer_name}</span>
@@ -190,7 +191,7 @@ export function VendorOverviewView({ onNavigate }: Props) {
                   </td>
                   <td className="px-3 py-2.5 text-slate-600">{o.quantity}</td>
                   <td className="px-3 py-2.5 font-semibold text-slate-900">
-                    ${Number(o.total_amount).toFixed(2)}
+                    {formatINR(o.total_amount)}
                   </td>
                   <td className="px-3 py-2.5">
                     <span

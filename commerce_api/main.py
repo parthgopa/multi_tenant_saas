@@ -4,7 +4,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from routers import orders, policies, products, storefront, vendors
+from routers import images, orders, policies, products, storefront, vendors
 from seed import seed_database
 
 
@@ -41,6 +41,7 @@ app.include_router(orders.router)
 app.include_router(policies.router)
 app.include_router(storefront.router)
 app.include_router(storefront.ws_router)
+app.include_router(images.router)
 
 
 @app.get("/health", include_in_schema=False)

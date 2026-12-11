@@ -117,16 +117,18 @@ async def index_all_knowledge() -> dict[str, int]:
                 }
             )
 
-        # 2. Load vendor products (including exact SKU for hybrid keyword matching)
+        # 2. Load vendor products (including exact SKU, MRP, discount, and INR display price)
         prod_rows = (
             await db.execute(
                 text(
-                    "SELECT id, vendor_id, sku, name, description, category, price, stock_quantity "
+                    "SELECT id, vendor_id, sku, name, description, category, mrp, discount_percent, price, stock_quantity "
                     "FROM products ORDER BY id"
                 )
             )
         ).mappings().all()
         for row in prod_rows:
+            mrp_val = row["mrp"] if row["mrp"] is not None else row["price"]
+            disc_val = row["discount_percent"] or 0
             docs.append(
                 {
                     "vendor_id": row["vendor_id"],
@@ -135,13 +137,15 @@ async def index_all_knowledge() -> dict[str, int]:
                     "title": f"{row['name']} (SKU: {row['sku']})",
                     "content": (
                         f"SKU: {row['sku']}. Product: {row['name']}. Category: {row['category']}. "
-                        f"Price: ${row['price']}. Stock: {row['stock_quantity']}. "
-                        f"Specs: {row['description']}"
+                        f"Display Price: ₹{row['price']}. MRP: ₹{mrp_val} ({disc_val}% off). "
+                        f"Stock: {row['stock_quantity']}. Specs: {row['description']}"
                     ),
                     "metadata": {
                         "product_id": row["id"],
                         "sku": row["sku"],
                         "category": row["category"],
+                        "mrp": str(mrp_val),
+                        "discount_percent": disc_val,
                         "price": str(row["price"]),
                         "stock_quantity": row["stock_quantity"],
                     },
@@ -166,11 +170,23 @@ async def index_all_knowledge() -> dict[str, int]:
                 }
             )
 
-        # Check existing content to skip unchanged documents
+        # Prune stale policy/product embeddings whose source_keys no longer exist
+        valid_keys = {d["source_key"] for d in docs}
         existing_rows = (
             await db.execute(text("SELECT source_key, content FROM embeddings"))
         ).mappings().all()
-        existing_map = {r["source_key"]: r["content"] for r in existing_rows}
+        stale_keys = [r["source_key"] for r in existing_rows if r["source_key"] not in valid_keys]
+        if stale_keys:
+            await db.execute(
+                text("DELETE FROM embeddings WHERE source_key = ANY(:stale_keys)"),
+                {"stale_keys": stale_keys},
+            )
+            await db.commit()
+        existing_map = {
+            r["source_key"]: r["content"]
+            for r in existing_rows
+            if r["source_key"] in valid_keys
+        }
 
         to_embed = [d for d in docs if existing_map.get(d["source_key"]) != d["content"]]
 
@@ -314,6 +330,29 @@ async def _hybrid_search(
         }
         for r in rows
     ]
+
+
+async def run_hybrid_search_preview(
+    *,
+    query: str,
+    vendor_id: Optional[int],
+    mode: str = "knowledge",
+    top_k: int = 5,
+) -> list[dict[str, Any]]:
+    """Public helper for /admin/rag/test interactive Hybrid RAG showcase."""
+    if mode == "tools":
+        return await _hybrid_search(
+            query=query,
+            doc_types=["tool"],
+            vendor_id=None,
+            top_k=max(1, min(top_k, 10)),
+        )
+    return await _hybrid_search(
+        query=query,
+        doc_types=["policy", "product"],
+        vendor_id=vendor_id,
+        top_k=max(1, min(top_k, 10)),
+    )
 
 
 def register_rag_tools(mcp: FastMCP) -> None:

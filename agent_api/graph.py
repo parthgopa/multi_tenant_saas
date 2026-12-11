@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 from typing import Annotated, Any, Literal, Optional, TypedDict
 
@@ -18,7 +19,7 @@ from guardrails import (
     wrap_untrusted_tool_output,
 )
 from mcp_client import call_mcp_tool, fetch_mcp_tools
-from observability import build_langfuse_config, trace_observation
+from observability import build_langfuse_config, is_langfuse_enabled, trace_observation
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
@@ -235,6 +236,42 @@ def _build_response_from_snapshot(thread_id: str, snapshot) -> dict[str, Any]:
     }
 
 
+def _build_telemetry(
+    *,
+    latency_ms: int,
+    vendor_id: Any,
+    guardrail_status: str,
+    hitl_paused: bool,
+    tool_trace: list[dict[str, Any]],
+) -> dict[str, Any]:
+    seen = set()
+    tools_invoked = []
+    for item in tool_trace:
+        tname = item["tool_name"]
+        if tname in seen:
+            continue
+        seen.add(tname)
+        tools_invoked.append(
+            {
+                "name": tname,
+                "type": "retriever" if tname in RETRIEVER_TOOLS else (
+                    "write_tool" if tname in _cached_write_tools else "read_tool"
+                ),
+            }
+        )
+    return {
+        "model": GEMINI_MODEL,
+        "latency_ms": latency_ms,
+        "vendor_id": vendor_id,
+        "guardrail_status": guardrail_status,
+        "xml_sandboxed": True,
+        "hitl_checkpoint": hitl_paused,
+        "postgres_checkpointed": True,
+        "langfuse_traced": is_langfuse_enabled(),
+        "tools_invoked": tools_invoked,
+    }
+
+
 async def run_agent_turn(
     *,
     thread_id: str,
@@ -245,6 +282,7 @@ async def run_agent_turn(
     if _compiled_graph is None:
         raise RuntimeError("Agent graph is not initialized.")
 
+    start = time.perf_counter()
     user_id = f"vendor_{vendor_id}"
     tags = ["novamarket", "langgraph-mcp", "vendor-copilot"]
 
@@ -266,6 +304,7 @@ async def run_agent_turn(
             guard_span.update(output={"safe": is_safe, "reason": block_reason})
 
         if not is_safe:
+            latency_ms = int((time.perf_counter() - start) * 1000)
             root_span.update(output=block_reason, metadata={"status": "blocked"})
             return {
                 "thread_id": thread_id,
@@ -273,6 +312,13 @@ async def run_agent_turn(
                 "response": block_reason,
                 "pending_actions": [],
                 "tool_trace": [],
+                "telemetry": _build_telemetry(
+                    latency_ms=latency_ms,
+                    vendor_id=vendor_id,
+                    guardrail_status="blocked",
+                    hitl_paused=False,
+                    tool_trace=[],
+                ),
             }
 
         config = build_langfuse_config(
@@ -292,6 +338,14 @@ async def run_agent_turn(
         )
         snapshot = await _compiled_graph.aget_state({"configurable": {"thread_id": thread_id}})
         result = _build_response_from_snapshot(thread_id, snapshot)
+        latency_ms = int((time.perf_counter() - start) * 1000)
+        result["telemetry"] = _build_telemetry(
+            latency_ms=latency_ms,
+            vendor_id=vendor_id,
+            guardrail_status="passed",
+            hitl_paused=result["status"] == "awaiting_approval",
+            tool_trace=result["tool_trace"],
+        )
         root_span.update(
             output=result["response"],
             metadata={
@@ -311,6 +365,7 @@ async def resume_agent_approval(
     if _compiled_graph is None:
         raise RuntimeError("Agent graph is not initialized.")
 
+    start = time.perf_counter()
     base_config = {"configurable": {"thread_id": thread_id}}
     snapshot = await _compiled_graph.aget_state(base_config)
 
@@ -349,6 +404,14 @@ async def resume_agent_approval(
             await _compiled_graph.ainvoke(None, config=traced_config)
             final_snapshot = await _compiled_graph.aget_state(base_config)
             result = _build_response_from_snapshot(thread_id, final_snapshot)
+            latency_ms = int((time.perf_counter() - start) * 1000)
+            result["telemetry"] = _build_telemetry(
+                latency_ms=latency_ms,
+                vendor_id=vendor_id,
+                guardrail_status="passed",
+                hitl_paused=False,
+                tool_trace=result["tool_trace"],
+            )
             root_span.update(output=result["response"], metadata={"status": result["status"]})
             return result
 
@@ -371,6 +434,14 @@ async def resume_agent_approval(
         final_snapshot = await _compiled_graph.aget_state(base_config)
         result = _build_response_from_snapshot(thread_id, final_snapshot)
         result["status"] = "rejected"
+        latency_ms = int((time.perf_counter() - start) * 1000)
+        result["telemetry"] = _build_telemetry(
+            latency_ms=latency_ms,
+            vendor_id=vendor_id,
+            guardrail_status="passed",
+            hitl_paused=False,
+            tool_trace=result["tool_trace"],
+        )
         root_span.update(output=result["response"], metadata={"status": "rejected"})
         return result
 

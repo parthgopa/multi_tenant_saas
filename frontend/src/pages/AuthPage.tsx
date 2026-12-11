@@ -57,10 +57,14 @@ export function AuthPage({ mode }: AuthPageProps) {
     if (!slugManual) setSlug(toSlug(val));
   };
 
-  const quickFill = (type: 'customer' | 'vendor', demoEmail: string) => {
+  const quickFill = (
+    type: 'customer' | 'vendor',
+    demoEmail: string,
+    demoPassword?: string
+  ) => {
     setAccountType(type);
     setEmail(demoEmail);
-    setPassword('password123');
+    setPassword(demoPassword ?? '');
     setError(null);
   };
 
@@ -179,7 +183,9 @@ export function AuthPage({ mode }: AuthPageProps) {
             {accountType === 'customer' ? (
               <button
                 type="button"
-                onClick={() => quickFill('customer', 'alex.shopper@example.com')}
+                onClick={() =>
+                  quickFill('customer', 'alex.shopper@example.com', 'password123')
+                }
                 className="w-full cursor-pointer rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-xs transition hover:border-indigo-400"
               >
                 <span className="font-semibold text-slate-900">Alex Morgan</span>{' '}
@@ -189,25 +195,33 @@ export function AuthPage({ mode }: AuthPageProps) {
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
+                  onClick={() => quickFill('vendor', 'vendoraccount1@gmail.com')}
+                  className="cursor-pointer rounded-lg border border-indigo-200 bg-white px-2.5 py-2 text-left text-xs transition hover:border-indigo-500"
+                >
+                  <span className="block font-semibold text-slate-900">
+                    HomeCraft Kitchen
+                  </span>
+                  <span className="text-[11px] text-indigo-600">
+                    Home &amp; Kitchen • 10 items
+                  </span>
+                </button>
+                <button
+                  type="button"
                   onClick={() =>
-                    quickFill('vendor', 'admin@apexelectronics.example')
+                    quickFill(
+                      'vendor',
+                      'admin@apexelectronics.example',
+                      'password123'
+                    )
                   }
                   className="cursor-pointer rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-left text-xs transition hover:border-indigo-400"
                 >
                   <span className="block font-semibold text-slate-900">
                     Apex Electronics
                   </span>
-                  <span className="text-[11px] text-slate-500">Electronics</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => quickFill('vendor', 'admin@urbanthreads.example')}
-                  className="cursor-pointer rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-left text-xs transition hover:border-indigo-400"
-                >
-                  <span className="block font-semibold text-slate-900">
-                    Urban Threads
+                  <span className="text-[11px] text-slate-500">
+                    Tenant Isolation Demo
                   </span>
-                  <span className="text-[11px] text-slate-500">Apparel</span>
                 </button>
               </div>
             )}

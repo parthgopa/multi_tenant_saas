@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ExternalLink,
+  Image as ImageIcon,
   Loader2,
+  Package,
   Pencil,
   Plus,
-  Save,
-  X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -16,15 +17,13 @@ import {
   triggerRagReindex,
   updateProduct,
 } from '../../lib/api';
-import type { Product } from '../../types/api';
-
-interface EditDraft {
-  name: string;
-  description: string;
-  category: string;
-  price: string;
-  stock_quantity: string;
-}
+import { formatINR, resolveImageUrl } from '../../lib/format';
+import type {
+  Product,
+  ProductCreatePayload,
+  ProductUpdatePayload,
+} from '../../types/api';
+import { ProductFormModal } from './ProductFormModal';
 
 export function VendorProductsView() {
   const { token } = useAuth();
@@ -33,19 +32,10 @@ export function VendorProductsView() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Add form
-  const [sku, setSku] = useState('');
-  const [name, setName] = useState('');
-  const [category, setCategory] = useState('General');
-  const [price, setPrice] = useState('79.00');
-  const [stock, setStock] = useState('15');
-  const [description, setDescription] = useState('');
-  const [creating, setCreating] = useState(false);
-
-  // Full inline edit state (name, description, price, category, stock)
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
-  const [savingId, setSavingId] = useState<number | null>(null);
+  // Separate Modal Entry Form state
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState<'create' | 'edit'>('create');
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
 
   const load = useCallback(async () => {
     if (!token) return;
@@ -66,83 +56,67 @@ export function VendorProductsView() {
 
   const flashNotice = (msg: string) => {
     setNotice(msg);
-    setTimeout(() => setNotice(null), 3500);
+    setTimeout(() => setNotice(null), 4000);
   };
 
-  const handleCreate = async (e: FormEvent) => {
-    e.preventDefault();
+  const openCreateModal = () => {
+    setModalMode('create');
+    setEditingProduct(null);
+    setModalOpen(true);
+  };
+
+  const openEditModal = (p: Product) => {
+    setModalMode('edit');
+    setEditingProduct(p);
+    setModalOpen(true);
+  };
+
+  const handleCreate = async (payload: ProductCreatePayload) => {
     if (!token) return;
-    setCreating(true);
-    setError(null);
-    try {
-      const created = await createProduct(token, {
-        sku: sku.trim().toUpperCase(),
-        name: name.trim(),
-        category: category.trim(),
-        price: Number(price),
-        stock_quantity: Number(stock),
-        description: description.trim(),
-      });
-      setSku('');
-      setName('');
-      setDescription('');
-      await load();
-      void triggerRagReindex();
-      flashNotice(`Added "${created.name}" to your live storefront catalog.`);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to add product.');
-    } finally {
-      setCreating(false);
-    }
+    const created = await createProduct(token, payload);
+    await load();
+    void triggerRagReindex();
+    flashNotice(
+      `Published "${created.name}" (${formatINR(created.price)}) to storefront & synced AI search.`
+    );
   };
 
-  const startEdit = (p: Product) => {
-    setEditingId(p.id);
-    setEditDraft({
-      name: p.name,
-      description: p.description,
-      category: p.category,
-      price: String(Number(p.price)),
-      stock_quantity: String(p.stock_quantity),
-    });
+  const handleUpdate = async (
+    productId: number,
+    payload: ProductUpdatePayload
+  ) => {
+    if (!token) return;
+    const updated = await updateProduct(token, productId, payload);
+    await load();
+    void triggerRagReindex();
+    flashNotice(
+      `Updated "${updated.name}" (${formatINR(updated.price)}) & refreshed AI search.`
+    );
   };
 
-  const cancelEdit = () => {
-    setEditingId(null);
-    setEditDraft(null);
-  };
-
-  const handleSaveEdit = async (productId: number) => {
-    if (!token || !editDraft) return;
-    setSavingId(productId);
-    setError(null);
-    try {
-      const updated = await updateProduct(token, productId, {
-        name: editDraft.name.trim(),
-        description: editDraft.description.trim(),
-        category: editDraft.category.trim(),
-        price: Number(editDraft.price),
-        stock_quantity: Number(editDraft.stock_quantity),
-      });
-      cancelEdit();
-      await load();
-      void triggerRagReindex();
-      flashNotice(`Updated "${updated.name}" ($${Number(updated.price).toFixed(2)}).`);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to update product.');
-    } finally {
-      setSavingId(null);
-    }
-  };
+  const suggestedSku = `HK-KIT-${String(products.length + 1).padStart(3, '0')}`;
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Products &amp; Inventory</h1>
-        <p className="mt-1 text-sm text-slate-500">
-          Add new items or edit product name, description, price, and stock
-          directly — or ask your Store AI Assistant to update them with approval.
-        </p>
+      {/* Clean Header + Dedicated Separate Entry Button */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">
+            Products &amp; Inventory
+          </h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Manage catalog photos, MRP, discounts, and stock — or let your Store
+            AI Assistant propose updates with HITL approval.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={openCreateModal}
+          className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700"
+        >
+          <Plus className="h-4 w-4" />
+          <span>Add New Product</span>
+        </button>
       </div>
 
       {error && (
@@ -158,251 +132,103 @@ export function VendorProductsView() {
         </div>
       )}
 
-      {/* Add Product Form */}
-      <form
-        onSubmit={handleCreate}
-        className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs"
-      >
-        <h2 className="text-sm font-bold text-slate-900">Add New Product</h2>
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <input
-            type="text"
-            required
-            placeholder="SKU (e.g. APX-CAM-01)"
-            value={sku}
-            onChange={(e) => setSku(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:outline-none"
-          />
-          <input
-            type="text"
-            required
-            placeholder="Product Name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
-          />
-          <input
-            type="text"
-            required
-            placeholder="Category"
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
-          />
-          <input
-            type="number"
-            step="0.01"
-            min="0.01"
-            required
-            placeholder="Price (USD)"
-            value={price}
-            onChange={(e) => setPrice(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
-          />
-          <input
-            type="number"
-            min="0"
-            required
-            placeholder="Stock Qty"
-            value={stock}
-            onChange={(e) => setStock(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
-          />
-          <input
-            type="text"
-            required
-            minLength={5}
-            placeholder="Product description and key highlights..."
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none sm:col-span-2 lg:col-span-4"
-          />
-          <button
-            type="submit"
-            disabled={creating}
-            className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
-          >
-            {creating ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Plus className="h-4 w-4" />
-            )}
-            <span>Publish Product</span>
-          </button>
-        </div>
-      </form>
-
-      {/* Catalog List with Inline Full Edit */}
+      {/* Catalog List */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-        <h2 className="mb-4 text-sm font-bold text-slate-900">
-          Store Catalog ({products.length})
-        </h2>
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="text-sm font-bold text-slate-900">
+            Store Catalog ({products.length})
+          </h2>
+          <span className="text-xs text-slate-400">
+            All prices displayed in INR (₹)
+          </span>
+        </div>
 
         {loading ? (
-          <div className="flex justify-center py-10 text-slate-400">
+          <div className="flex justify-center py-12 text-slate-400">
             <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+          </div>
+        ) : products.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 py-14 text-center">
+            <Package className="mx-auto h-9 w-9 text-slate-300" />
+            <p className="mt-2.5 text-sm font-semibold text-slate-700">
+              No products in this store yet
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              Click “Add New Product” above to publish your first item with photo,
+              MRP, and discount.
+            </p>
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Add First Product</span>
+            </button>
           </div>
         ) : (
           <div className="space-y-3">
             {products.map((p) => {
-              const isEditing = editingId === p.id && editDraft !== null;
-
-              if (isEditing && editDraft) {
-                return (
-                  <div
-                    key={p.id}
-                    className="rounded-xl border border-indigo-300 bg-indigo-50/40 p-4"
-                  >
-                    <div className="mb-3 flex items-center justify-between">
-                      <span className="font-mono text-xs font-bold text-indigo-700">
-                        Editing #{p.id} · {p.sku}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={cancelEdit}
-                        className="cursor-pointer rounded p-1 text-slate-500 hover:bg-white"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    </div>
-
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                      <div className="sm:col-span-2">
-                        <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                          Product Name
-                        </label>
-                        <input
-                          type="text"
-                          value={editDraft.name}
-                          onChange={(e) =>
-                            setEditDraft({ ...editDraft, name: e.target.value })
-                          }
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                          Price (USD)
-                        </label>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0.01"
-                          value={editDraft.price}
-                          onChange={(e) =>
-                            setEditDraft({ ...editDraft, price: e.target.value })
-                          }
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                          Stock Qty
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          value={editDraft.stock_quantity}
-                          onChange={(e) =>
-                            setEditDraft({
-                              ...editDraft,
-                              stock_quantity: e.target.value,
-                            })
-                          }
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2 lg:col-span-3">
-                        <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                          Description
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={editDraft.description}
-                          onChange={(e) =>
-                            setEditDraft({
-                              ...editDraft,
-                              description: e.target.value,
-                            })
-                          }
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                          Category
-                        </label>
-                        <input
-                          type="text"
-                          value={editDraft.category}
-                          onChange={(e) =>
-                            setEditDraft({
-                              ...editDraft,
-                              category: e.target.value,
-                            })
-                          }
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="mt-3 flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={cancelEdit}
-                        className="cursor-pointer rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingId === p.id}
-                        onClick={() => handleSaveEdit(p.id)}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-                      >
-                        {savingId === p.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Save className="h-3.5 w-3.5" />
-                        )}
-                        <span>Save Changes</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              }
+              const mrpNum = p.mrp ? Number(p.mrp) : 0;
+              const priceNum = Number(p.price);
+              const showDiscount = mrpNum > priceNum && p.discount_percent > 0;
 
               return (
                 <div
                   key={p.id}
-                  className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                  className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 transition hover:border-indigo-200 sm:flex-row sm:items-center sm:justify-between"
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-[11px] font-semibold text-slate-500">
-                        #{p.id} · {p.sku}
-                      </span>
-                      <span className="rounded bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-                        {p.category}
-                      </span>
+                  <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                    {/* Thumbnail */}
+                    <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-white">
+                      {p.image_url ? (
+                        <img
+                          src={resolveImageUrl(p.image_url) || undefined}
+                          alt={p.name}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full items-center justify-center text-slate-300">
+                          <ImageIcon className="h-5 w-5" />
+                        </div>
+                      )}
                     </div>
-                    <p className="mt-1 text-sm font-bold text-slate-900">
-                      {p.name}
-                    </p>
-                    <p className="mt-0.5 text-xs text-slate-600">
-                      {p.description}
-                    </p>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded bg-slate-200/70 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                          {p.sku}
+                        </span>
+                        <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                          {p.category}
+                        </span>
+                        {showDiscount && (
+                          <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                            {p.discount_percent}% OFF
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 truncate text-sm font-bold text-slate-900">
+                        {p.name}
+                      </p>
+                      <p className="mt-0.5 line-clamp-2 text-xs text-slate-600">
+                        {p.description}
+                      </p>
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-4">
-                    <div className="text-right">
-                      <p className="font-mono text-sm font-bold text-slate-900">
-                        ${Number(p.price).toFixed(2)}
-                      </p>
+                  <div className="flex items-center justify-between gap-4 sm:justify-end">
+                    <div className="text-left sm:text-right">
+                      <div className="flex items-baseline gap-1.5 sm:justify-end">
+                        <span className="font-mono text-base font-extrabold text-slate-900">
+                          {formatINR(p.price)}
+                        </span>
+                        {showDiscount && (
+                          <span className="font-mono text-xs text-slate-400 line-through">
+                            {formatINR(p.mrp)}
+                          </span>
+                        )}
+                      </div>
                       <p
                         className={`text-[11px] font-semibold ${
                           p.stock_quantity <= 5
@@ -413,14 +239,26 @@ export function VendorProductsView() {
                         {p.stock_quantity} in stock
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => startEdit(p)}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                      <span>Edit</span>
-                    </button>
+
+                    <div className="flex items-center gap-1.5">
+                      <a
+                        href={`/product/${p.public_id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Preview on Storefront"
+                        className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white p-2 text-slate-500 transition hover:border-indigo-300 hover:text-indigo-700"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(p)}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-indigo-300 hover:text-indigo-700"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        <span>Edit</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -428,6 +266,17 @@ export function VendorProductsView() {
           </div>
         )}
       </div>
+
+      {/* Dedicated Modal Form */}
+      <ProductFormModal
+        open={modalOpen}
+        mode={modalMode}
+        initialProduct={editingProduct}
+        suggestedSku={suggestedSku}
+        onClose={() => setModalOpen(false)}
+        onCreate={handleCreate}
+        onUpdate={handleUpdate}
+      />
     </div>
   );
 }

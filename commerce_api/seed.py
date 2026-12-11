@@ -2,316 +2,294 @@ import asyncio
 from decimal import Decimal
 
 from sqlalchemy import select
-from sqlalchemy.orm import selectinload
 
 from auth import hash_password
 from database import AsyncSessionLocal, init_db
-from models import Customer, Order, OrderItem, Payment, Policy, Product, User, Vendor
+from models import Customer, Policy, Product, User, Vendor
 
+HOME_KITCHEN_VENDOR_EMAIL = "vendoraccount1@gmail.com"
 
-SEED_VENDORS = [
+HOME_KITCHEN_PRODUCTS = [
     {
-        "name": "Apex Electronics",
-        "slug": "apex-electronics",
-        "contact_email": "admin@apexelectronics.example",
-        "admin_name": "Elena Vance",
-        "password": "password123",
-        "products": [
-            {
-                "sku": "APX-LAP-001",
-                "name": "Apex ProBook 14 Laptop",
-                "description": "14-inch OLED ultrabook with 32GB RAM, 1TB NVMe SSD, and aluminum unibody chassis.",
-                "category": "Laptops",
-                "price": Decimal("1499.00"),
-                "stock_quantity": 18,
-            },
-            {
-                "sku": "APX-MON-002",
-                "name": "Apex UltraWide 34 Monitor",
-                "description": "34-inch 144Hz curved WQHD IPS display with USB-C 90W power delivery.",
-                "category": "Monitors",
-                "price": Decimal("649.50"),
-                "stock_quantity": 12,
-            },
-            {
-                "sku": "APX-KEY-003",
-                "name": "Apex Tactile Mechanical Keyboard",
-                "description": "Hot-swappable 75% wireless mechanical keyboard with PBT keycaps and RGB backlight.",
-                "category": "Peripherals",
-                "price": Decimal("159.00"),
-                "stock_quantity": 40,
-            },
-            {
-                "sku": "APX-HUB-004",
-                "name": "Apex Thunderbolt 4 Dock",
-                "description": "12-in-1 Thunderbolt 4 docking station supporting dual 4K60Hz displays and 2.5GbE.",
-                "category": "Accessories",
-                "price": Decimal("229.00"),
-                "stock_quantity": 4,
-            },
-            {
-                "sku": "APX-SSD-005",
-                "name": "Apex Shield 2TB Portable SSD",
-                "description": "IP65 rugged USB 3.2 Gen 2x2 external SSD with 2000MB/s read speed and hardware AES-256 encryption.",
-                "category": "Storage",
-                "price": Decimal("189.99"),
-                "stock_quantity": 25,
-            },
-        ],
-        "policies": [
-            {
-                "policy_type": "return",
-                "title": "Apex Electronics 15-Day Return & Restocking Policy",
-                "content": (
-                    "Customers may return electronics within 15 calendar days of delivery. "
-                    "Unopened factory-sealed items receive a 100% refund. Opened electronics are subject "
-                    "to a 10% restocking fee unless the unit is confirmed defective (DOA)."
-                ),
-            },
-            {
-                "policy_type": "warranty",
-                "title": "Apex 1-Year Limited Hardware Warranty",
-                "content": (
-                    "All Apex Electronics hardware (including APX-LAP-001 and APX-MON-002) carries a "
-                    "1-year limited warranty covering manufacturing defects. Accidental liquid or drop damage is excluded."
-                ),
-            },
-            {
-                "policy_type": "shipping",
-                "title": "Apex Insured Express Shipping Policy",
-                "content": (
-                    "Orders over $500 ship free via Insured 2-Day Express with signature required upon delivery. "
-                    "Orders under $500 incur a flat $14.99 insured shipping fee."
-                ),
-            },
-        ],
-        "orders": [
-            {
-                "product_sku": "APX-LAP-001",
-                "customer_name": "Marcus Chen",
-                "customer_email": "marcus.chen@example.com",
-                "quantity": 1,
-                "status": "paid",
-                "txn_id": "txn_apx_seed_0001",
-                "notes": "Please require signature at front desk.",
-            },
-            {
-                "product_sku": "APX-MON-002",
-                "customer_name": "Priya Nair",
-                "customer_email": "priya.nair@example.com",
-                "quantity": 2,
-                "status": "paid",
-                "txn_id": "txn_apx_seed_0002",
-                "notes": "Deliver to studio B.",
-            },
-            {
-                "product_sku": "APX-KEY-003",
-                "customer_name": "Daniel Brooks",
-                "customer_email": "daniel.brooks@example.com",
-                "quantity": 1,
-                "status": "pending",
-                "txn_id": None,
-                "notes": "Awaiting corporate card approval.",
-            },
-        ],
+        "sku": "HK-CKW-001",
+        "name": "Pre-Seasoned Cast Iron Skillet (12-Inch)",
+        "description": (
+            "Heavy-duty 12-inch pre-seasoned cast iron frying pan with dual pour spouts and "
+            "ergonomic stay-cool assist handle. Compatible with gas, induction, oven, and open flame."
+        ),
+        "category": "Cookware",
+        "image_url": "/products/cast-iron-skillet.jpg",
+        "mrp": Decimal("2999.00"),
+        "discount_percent": 25,
+        "price": Decimal("2249.00"),
+        "stock_quantity": 24,
     },
     {
-        "name": "Urban Threads",
-        "slug": "urban-threads",
-        "contact_email": "admin@urbanthreads.example",
-        "admin_name": "Sofia Morales",
-        "password": "password123",
-        "products": [
-            {
-                "sku": "URB-JKT-001",
-                "name": "Urban Weatherproof Field Jacket",
-                "description": "Breathable 3-layer recycled nylon field jacket with taped seams and storm hood.",
-                "category": "Outerwear",
-                "price": Decimal("185.00"),
-                "stock_quantity": 22,
-            },
-            {
-                "sku": "URB-TEE-002",
-                "name": "Urban Heavyweight Organic Tee",
-                "description": "280gsm 100% GOTS-certified organic cotton boxy crewneck t-shirt.",
-                "category": "Tops",
-                "price": Decimal("42.00"),
-                "stock_quantity": 65,
-            },
-            {
-                "sku": "URB-DNM-003",
-                "name": "Urban Selvedge Tapered Denim",
-                "description": "14oz Japanese indigo selvedge denim with relaxed thigh and clean ankle taper.",
-                "category": "Bottoms",
-                "price": Decimal("148.00"),
-                "stock_quantity": 14,
-            },
-            {
-                "sku": "URB-HDY-004",
-                "name": "Urban French Terry Zip Hoodie",
-                "description": "420gsm brushed French terry full-zip hoodie with antique brass hardware.",
-                "category": "Tops",
-                "price": Decimal("98.00"),
-                "stock_quantity": 3,
-            },
-            {
-                "sku": "URB-SNK-005",
-                "name": "Urban Low-Top Suede Sneaker",
-                "description": "Italian suede minimalist sneaker with vulcanized natural rubber cupsole.",
-                "category": "Footwear",
-                "price": Decimal("135.00"),
-                "stock_quantity": 19,
-            },
-        ],
-        "policies": [
-            {
-                "policy_type": "return",
-                "title": "Urban Threads 45-Day Free Return Policy",
-                "content": (
-                    "Enjoy hassle-free returns and size exchanges within 45 days of delivery using our "
-                    "prepaid return label. Zero restocking fees. Items must be unworn, unwashed, with original tags attached."
-                ),
-            },
-            {
-                "policy_type": "shipping",
-                "title": "Urban Threads Standard & Express Shipping",
-                "content": (
-                    "Free carbon-neutral standard shipping (4-6 business days) on all orders of $75 or more. "
-                    "Orders below $75 ship for $6.95. Overnight express is available for $19.95."
-                ),
-            },
-            {
-                "policy_type": "refund",
-                "title": "Urban Threads Instant Store Credit & Refund Timeline",
-                "content": (
-                    "Refunds to the original payment method are processed within 3 business days after the "
-                    "return parcel is scanned by the carrier. Final-sale clearance items are eligible for store credit only."
-                ),
-            },
-        ],
-        "orders": [
-            {
-                "product_sku": "URB-JKT-001",
-                "customer_name": "Liam O'Connor",
-                "customer_email": "liam.oconnor@example.com",
-                "quantity": 1,
-                "status": "paid",
-                "txn_id": "txn_urb_seed_0001",
-                "notes": "Gift wrap requested.",
-            },
-            {
-                "product_sku": "URB-DNM-003",
-                "customer_name": "Aisha Patel",
-                "customer_email": "aisha.patel@example.com",
-                "quantity": 2,
-                "status": "paid",
-                "txn_id": "txn_urb_seed_0002",
-                "notes": "Size 30x30 and 32x30.",
-            },
-            {
-                "product_sku": "URB-SNK-005",
-                "customer_name": "Noah Kim",
-                "customer_email": "noah.kim@example.com",
-                "quantity": 1,
-                "status": "pending",
-                "txn_id": None,
-                "notes": "Hold shipment until Friday.",
-            },
-        ],
+        "sku": "HK-APP-002",
+        "name": "Digital Air Fryer Pro (5.8L Stainless)",
+        "description": (
+            "1700W stainless-steel digital air fryer with 8 one-touch cooking presets, rapid 360-degree "
+            "hot-air circulation, and dishwasher-safe nonstick crisper basket using up to 85% less oil."
+        ),
+        "category": "Small Appliances",
+        "image_url": "/products/digital-air-fryer.jpg",
+        "mrp": Decimal("8999.00"),
+        "discount_percent": 20,
+        "price": Decimal("7199.00"),
+        "stock_quantity": 16,
+    },
+    {
+        "sku": "HK-COF-003",
+        "name": "Precision Gooseneck Pour-Over Kettle",
+        "description": (
+            "Matte-black 1L electric gooseneck kettle with variable 1-degree temperature control, "
+            "60-minute keep-warm mode, built-in brew stopwatch, and precision slow-pour spout."
+        ),
+        "category": "Coffee & Tea",
+        "image_url": "/products/gooseneck-kettle.jpg",
+        "mrp": Decimal("4499.00"),
+        "discount_percent": 15,
+        "price": Decimal("3824.00"),
+        "stock_quantity": 19,
+    },
+    {
+        "sku": "HK-CKW-004",
+        "name": "Japanese Damascus 8-Inch Chef Knife",
+        "description": (
+            "67-layer forged Damascus VG-10 high-carbon stainless steel chef knife with hand-honed "
+            "15-degree razor edge and full-tang stabilized walnut handle for effortless slicing."
+        ),
+        "category": "Cutlery & Prep",
+        "image_url": "/products/damascus-chef-knife.jpg",
+        "mrp": Decimal("5999.00"),
+        "discount_percent": 30,
+        "price": Decimal("4199.00"),
+        "stock_quantity": 12,
+    },
+    {
+        "sku": "HK-DIN-005",
+        "name": "Matte Stoneware 16-Piece Dinnerware Set",
+        "description": (
+            "Service for 4 in scratch-resistant kiln-fired stoneware (4 dinner plates, 4 salad plates, "
+            "4 soup bowls, 4 mugs). Microwave, oven, and dishwasher safe with organic matte glaze."
+        ),
+        "category": "Dining & Serveware",
+        "image_url": "/products/stoneware-dinnerware.jpg",
+        "mrp": Decimal("6499.00"),
+        "discount_percent": 25,
+        "price": Decimal("4874.00"),
+        "stock_quantity": 14,
+    },
+    {
+        "sku": "HK-STR-006",
+        "name": "Borosilicate Glass Airtight Containers (10-Pack)",
+        "description": (
+            "BPA-free thermal-shock-resistant borosilicate glass meal prep and pantry containers "
+            "with leakproof silicone-sealed bamboo locking lids. Freezer, oven, and microwave safe."
+        ),
+        "category": "Storage & Org",
+        "image_url": "/products/glass-containers.jpg",
+        "mrp": Decimal("2499.00"),
+        "discount_percent": 20,
+        "price": Decimal("1999.00"),
+        "stock_quantity": 35,
+    },
+    {
+        "sku": "HK-APP-007",
+        "name": "High-Speed Countertop Blender (1200W)",
+        "description": (
+            "Commercial-grade 1200W motor with 6-blade titanium assembly, 1.8L shatterproof Tritan "
+            "pitcher, pulse control, and dedicated smoothie, chutney, and ice-crush programs."
+        ),
+        "category": "Small Appliances",
+        "image_url": "/products/countertop-blender.jpg",
+        "mrp": Decimal("7499.00"),
+        "discount_percent": 22,
+        "price": Decimal("5849.00"),
+        "stock_quantity": 11,
+    },
+    {
+        "sku": "HK-CKW-008",
+        "name": "Enameled Cast Iron Dutch Oven (5.5L)",
+        "description": (
+            "Heirloom-quality 5.5L terracotta enameled cast iron Dutch oven with self-basting lid "
+            "and solid brass knob. Ideal for slow-cooked curries, biryanis, sourdough, and stews."
+        ),
+        "category": "Cookware",
+        "image_url": "/products/dutch-oven.jpg",
+        "mrp": Decimal("7999.00"),
+        "discount_percent": 25,
+        "price": Decimal("5999.00"),
+        "stock_quantity": 9,
+    },
+    {
+        "sku": "HK-BAK-009",
+        "name": "Heavy-Duty Nonstick 6-Piece Bakeware Set",
+        "description": (
+            "Warp-resistant aluminized steel 6-piece champagne-gold bakeware set (baking sheet, "
+            "12-cup muffin pan, 2 round cake pans, loaf pan, roasting tray) with PFOA-free release coating."
+        ),
+        "category": "Bakeware",
+        "image_url": "/products/bakeware-set.jpg",
+        "mrp": Decimal("3499.00"),
+        "discount_percent": 20,
+        "price": Decimal("2799.00"),
+        "stock_quantity": 21,
+    },
+    {
+        "sku": "HK-COF-010",
+        "name": "Double-Wall French Press Coffee Maker (1L)",
+        "description": (
+            "Vacuum-insulated 304 stainless steel 1L French press with dual-stage micro-mesh "
+            "filtration that keeps brewed coffee hot for 2 hours with zero grit."
+        ),
+        "category": "Coffee & Tea",
+        "image_url": "/products/french-press.jpg",
+        "mrp": Decimal("2199.00"),
+        "discount_percent": 20,
+        "price": Decimal("1759.00"),
+        "stock_quantity": 28,
+    },
+]
+
+HOME_KITCHEN_POLICIES = [
+    {
+        "policy_type": "return",
+        "title": "HomeCraft Kitchen 30-Day Easy Return & Replacement Policy",
+        "content": (
+            "All Home & Kitchen products may be returned or replaced within 30 calendar days of delivery "
+            "in unused condition with original packaging. Zero restocking fee for defective or transit-damaged "
+            "items. Opened small appliances (such as HK-APP-002 Air Fryer or HK-APP-007 Blender) returned "
+            "without defect incur a 5% inspection fee."
+        ),
+    },
+    {
+        "policy_type": "shipping",
+        "title": "HomeCraft Pan-India Express Shipping Policy",
+        "content": (
+            "Free insured express delivery across India (2-4 business days) on all orders of ₹999 or more. "
+            "Orders below ₹999 ship for a flat ₹79 fee. Heavy cast iron cookware ships in reinforced double-walled cartons."
+        ),
+    },
+    {
+        "policy_type": "warranty",
+        "title": "HomeCraft 2-Year Kitchen Appliance & Cookware Warranty",
+        "content": (
+            "Small electrical appliances (Air Fryer HK-APP-002, Blender HK-APP-007, Kettle HK-COF-003) carry "
+            "a 2-year doorstep replacement warranty. Cast iron and enameled cookware (HK-CKW-001, HK-CKW-008) "
+            "carry a 5-year structural warranty against cracking or enamel peeling."
+        ),
+    },
+]
+
+APEX_POLICIES = [
+    {
+        "policy_type": "return",
+        "title": "Apex Electronics 15-Day Return & Restocking Policy",
+        "content": (
+            "Customers may return electronics within 15 calendar days of delivery. "
+            "Unopened factory-sealed items receive a 100% refund. Opened electronics are subject "
+            "to a 10% restocking fee unless the unit is confirmed defective (DOA)."
+        ),
+    },
+    {
+        "policy_type": "warranty",
+        "title": "Apex 1-Year Limited Hardware Warranty",
+        "content": (
+            "All Apex Electronics hardware carries a 1-year limited warranty covering manufacturing defects. "
+            "Accidental liquid or drop damage is excluded."
+        ),
+    },
+    {
+        "policy_type": "shipping",
+        "title": "Apex Insured Express Shipping Policy",
+        "content": (
+            "Orders over ₹5,000 ship free via Insured 2-Day Express with signature required upon delivery. "
+            "Orders under ₹5,000 incur a flat ₹199 insured shipping fee."
+        ),
     },
 ]
 
 
 async def seed_database() -> None:
+    """Idempotent startup seeder:
+    - Retains Apex Electronics credentials & policies (no products/orders)
+    - Populates 10 Home & Kitchen products + 3 policies for vendoraccount1@gmail.com
+    - Ensures demo shopper alex.shopper@example.com exists
+    """
     await init_db()
 
     async with AsyncSessionLocal() as db:
-        for vdata in SEED_VENDORS:
-            existing = await db.execute(select(Vendor).where(Vendor.slug == vdata["slug"]))
-            vendor = existing.scalar_one_or_none()
-            if vendor is not None:
-                print(f"[SKIP] Vendor '{vendor.name}' (ID={vendor.id}) already seeded.")
-                continue
-
-            vendor = Vendor(
-                name=vdata["name"],
-                slug=vdata["slug"],
-                contact_email=vdata["contact_email"],
+        # 1. Ensure Apex Electronics account & policies exist (credentials retained, zero seeded products)
+        apex_res = await db.execute(select(Vendor).where(Vendor.slug == "apex-electronics"))
+        apex = apex_res.scalar_one_or_none()
+        if apex is None:
+            apex = Vendor(
+                name="Apex Electronics",
+                slug="apex-electronics",
+                contact_email="admin@apexelectronics.example",
                 balance=Decimal("0.00"),
             )
-            db.add(vendor)
+            db.add(apex)
             await db.flush()
-
-            admin_user = User(
-                vendor_id=vendor.id,
-                email=vdata["contact_email"],
-                hashed_password=hash_password(vdata["password"]),
-                full_name=vdata["admin_name"],
-                role="admin",
+            db.add(
+                User(
+                    vendor_id=apex.id,
+                    email="admin@apexelectronics.example",
+                    hashed_password=hash_password("password123"),
+                    full_name="Elena Vance",
+                    role="admin",
+                )
             )
-            db.add(admin_user)
-
-            sku_to_product: dict[str, Product] = {}
-            for pdata in vdata["products"]:
-                product = Product(vendor_id=vendor.id, **pdata)
-                db.add(product)
-                await db.flush()
-                sku_to_product[product.sku] = product
-
-            for pol in vdata["policies"]:
-                db.add(Policy(vendor_id=vendor.id, **pol))
-
-            running_balance = Decimal("0.00")
-            for odata in vdata["orders"]:
-                prod = sku_to_product[odata["product_sku"]]
-                total = (prod.price * odata["quantity"]).quantize(Decimal("0.01"))
-                order = Order(
-                    vendor_id=vendor.id,
-                    product_id=prod.id,
-                    customer_name=odata["customer_name"],
-                    customer_email=odata["customer_email"],
-                    quantity=odata["quantity"],
-                    total_amount=total,
-                    status=odata["status"],
-                    notes=odata["notes"],
-                )
-                db.add(order)
-                await db.flush()
-
-                db.add(
-                    OrderItem(
-                        order_id=order.id,
-                        vendor_id=vendor.id,
-                        product_id=prod.id,
-                        product_name=prod.name,
-                        product_sku=prod.sku,
-                        unit_price=prod.price,
-                        quantity=odata["quantity"],
-                        line_total=total,
-                    )
-                )
-
-                if odata["status"] == "paid" and odata["txn_id"]:
-                    payment = Payment(
-                        vendor_id=vendor.id,
-                        order_id=order.id,
-                        transaction_id=odata["txn_id"],
-                        amount=total,
-                        currency="USD",
-                        payment_method="card_dummy",
-                        status="succeeded",
-                    )
-                    db.add(payment)
-                    running_balance += total
-
-            vendor.balance = running_balance
+            for pol in APEX_POLICIES:
+                db.add(Policy(vendor_id=apex.id, **pol))
             await db.commit()
-            print(
-                f"[SEEDED] Vendor '{vendor.name}' (ID={vendor.id}, email={vdata['contact_email']}, "
-                f"password={vdata['password']}, balance=${vendor.balance})"
-            )
+            print(f"[SEEDED] Vendor 'Apex Electronics' (ID={apex.id}, policies only)")
+        else:
+            existing_apex_pols = (
+                await db.execute(select(Policy).where(Policy.vendor_id == apex.id))
+            ).scalars().all()
+            if not existing_apex_pols:
+                for pol in APEX_POLICIES:
+                    db.add(Policy(vendor_id=apex.id, **pol))
+                await db.commit()
 
-        # Seed default shopper account (idempotent)
+        # 2. Populate Home & Kitchen catalog + policies for vendoraccount1@gmail.com
+        hk_res = await db.execute(
+            select(Vendor).where(Vendor.contact_email == HOME_KITCHEN_VENDOR_EMAIL)
+        )
+        hk_vendor = hk_res.scalar_one_or_none()
+        if hk_vendor is not None:
+            existing_skus = set(
+                (
+                    await db.execute(
+                        select(Product.sku).where(Product.vendor_id == hk_vendor.id)
+                    )
+                ).scalars().all()
+            )
+            added_products = 0
+            for pdata in HOME_KITCHEN_PRODUCTS:
+                if pdata["sku"] not in existing_skus:
+                    db.add(Product(vendor_id=hk_vendor.id, **pdata))
+                    added_products += 1
+
+            existing_pols = (
+                await db.execute(select(Policy).where(Policy.vendor_id == hk_vendor.id))
+            ).scalars().all()
+            added_pols = 0
+            if not existing_pols:
+                for pol in HOME_KITCHEN_POLICIES:
+                    db.add(Policy(vendor_id=hk_vendor.id, **pol))
+                    added_pols += 1
+
+            if added_products or added_pols:
+                await db.commit()
+                print(
+                    f"[SEEDED] Vendor '{hk_vendor.name}' (ID={hk_vendor.id}): "
+                    f"+{added_products} Home & Kitchen products, +{added_pols} policies."
+                )
+
+        # 3. Ensure default shopper account exists (idempotent)
         demo_shopper_email = "alex.shopper@example.com"
         existing_customer = await db.execute(
             select(Customer).where(Customer.email == demo_shopper_email)
@@ -327,34 +305,7 @@ async def seed_database() -> None:
             await db.commit()
             print(f"[SEEDED] Demo Shopper '{demo_shopper_email}' (password=password123)")
 
-        # Backfill OrderItem rows for any legacy orders created before multi-item support
-        legacy_orders = (
-            await db.execute(select(Order).options(selectinload(Order.items)))
-        ).scalars().all()
-        backfilled = 0
-        for lo in legacy_orders:
-            if not lo.items and lo.product_id is not None:
-                prod_res = await db.execute(select(Product).where(Product.id == lo.product_id))
-                prod = prod_res.scalar_one_or_none()
-                unit_p = (lo.total_amount / lo.quantity).quantize(Decimal("0.01")) if lo.quantity else lo.total_amount
-                db.add(
-                    OrderItem(
-                        order_id=lo.id,
-                        vendor_id=lo.vendor_id,
-                        product_id=lo.product_id,
-                        product_name=prod.name if prod else "Product",
-                        product_sku=prod.sku if prod else "ITEM",
-                        unit_price=prod.price if prod else unit_p,
-                        quantity=lo.quantity,
-                        line_total=lo.total_amount,
-                    )
-                )
-                backfilled += 1
-        if backfilled:
-            await db.commit()
-            print(f"[MIGRATED] Backfilled line items for {backfilled} existing order(s).")
-
-    print("\nDatabase seed complete (pgvector extension verified).")
+    print("Database startup check complete (pgvector extension verified).")
 
 
 if __name__ == "__main__":

@@ -10,6 +10,8 @@ import {
   VendorRoute,
 } from './components/ProtectedRoute';
 import { StorefrontPage } from './pages/StorefrontPage';
+import { ProductDetailPage } from './pages/ProductDetailPage';
+import { AiArchitecturePage } from './pages/AiArchitecturePage';
 import { MyOrdersPage } from './pages/MyOrdersPage';
 import { AuthPage } from './pages/AuthPage';
 import { VendorDashboardPage } from './pages/VendorDashboardPage';
@@ -25,6 +27,8 @@ export default function App() {
             <CustomerSupportPopup />
             <Routes>
               <Route path="/" element={<StorefrontPage />} />
+              <Route path="/product/:id" element={<ProductDetailPage />} />
+              <Route path="/ai-architecture" element={<AiArchitecturePage />} />
               <Route
                 path="/orders"
                 element={

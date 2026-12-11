@@ -1,29 +1,59 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Bot,
   Check,
+  Code2,
+  Cpu,
+  Database,
+  ExternalLink,
+  Image as ImageIcon,
   Loader2,
-  MessageSquarePlus,
+  MessageSquare,
+  PanelLeft,
+  PanelRightClose,
+  Plus,
   Send,
   ShieldAlert,
+  Sparkles,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import {
   ApiError,
+  fetchOrders,
+  fetchProducts,
   fetchThreadState,
   sendChatMessage,
   submitApproval,
 } from '../../lib/api';
-import type { PendingAction } from '../../types/api';
+import { formatINR, formatOrderCode, resolveImageUrl } from '../../lib/format';
+import type { AiTelemetry, Order, PendingAction, Product } from '../../types/api';
+import { AiTraceBadge } from '../AiTraceBadge';
+import { MarkdownMessage } from '../MarkdownMessage';
 
 interface UiMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   status?: string;
+  telemetry?: AiTelemetry | null;
+}
+
+interface ChatSessionMeta {
+  threadId: string;
+  title: string;
+  updatedAt: string;
+}
+
+interface InspectorPayload {
+  kind: 'approval' | 'telemetry';
+  actions?: PendingAction[];
+  telemetry?: AiTelemetry | null;
+  messageSnippet?: string;
 }
 
 function makeThreadId(vendorId: number): string {
@@ -37,40 +67,125 @@ function formatActionLabel(toolName: string): string {
     .join(' ');
 }
 
-export function VendorAssistantView() {
-  const { vendor, mcpKey, refreshVendor } = useAuth();
-  const storageKey = vendor ? `novamarket_seller_thread_${vendor.id}` : '';
+function loadSessions(vendorId: number): ChatSessionMeta[] {
+  try {
+    const raw = localStorage.getItem(`novamarket_seller_sessions_${vendorId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw) as ChatSessionMeta[];
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const legacy = localStorage.getItem(`novamarket_seller_thread_${vendorId}`);
+  const initial: ChatSessionMeta = {
+    threadId: legacy || makeThreadId(vendorId),
+    title: 'New Conversation',
+    updatedAt: new Date().toISOString(),
+  };
+  localStorage.setItem(
+    `novamarket_seller_sessions_${vendorId}`,
+    JSON.stringify([initial])
+  );
+  return [initial];
+}
 
-  const [threadId, setThreadId] = useState<string>(() => {
-    if (!vendor) return '';
-    const saved = localStorage.getItem(`novamarket_seller_thread_${vendor.id}`);
-    if (saved) return saved;
-    const fresh = makeThreadId(vendor.id);
-    localStorage.setItem(`novamarket_seller_thread_${vendor.id}`, fresh);
-    return fresh;
-  });
+function saveSessions(vendorId: number, list: ChatSessionMeta[]) {
+  try {
+    localStorage.setItem(
+      `novamarket_seller_sessions_${vendorId}`,
+      JSON.stringify(list)
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function VendorAssistantView() {
+  const { vendor, token, mcpKey, refreshVendor } = useAuth();
+
+  const [sessions, setSessions] = useState<ChatSessionMeta[]>(() =>
+    vendor ? loadSessions(vendor.id) : []
+  );
+  const [threadId, setThreadId] = useState<string>(() =>
+    vendor ? loadSessions(vendor.id)[0].threadId : ''
+  );
+  const [historyOpen, setHistoryOpen] = useState(true);
+
+  // Live store catalog & orders for rich human-readable HITL previews
+  const [products, setProducts] = useState<Product[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
 
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [pendingActions, setPendingActions] = useState<PendingAction[]>([]);
+  const [latestTelemetry, setLatestTelemetry] = useState<AiTelemetry | null>(null);
+  const [inspector, setInspector] = useState<InspectorPayload | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<ChatSessionMeta | null>(null);
+
   const [input, setInput] = useState('');
   const [declineNote, setDeclineNote] = useState('');
+  const [showDeclineBox, setShowDeclineBox] = useState(false);
   const [sending, setSending] = useState(false);
   const [deciding, setDeciding] = useState(false);
   const [hydrating, setHydrating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
+  const loadStoreContext = useCallback(async () => {
+    if (!token) return;
+    try {
+      const [pList, oList] = await Promise.all([
+        fetchProducts(token).catch(() => [] as Product[]),
+        fetchOrders(token).catch(() => [] as Order[]),
+      ]);
+      setProducts(pList);
+      setOrders(oList);
+    } catch {
+      // non-fatal
+    }
+  }, [token]);
+
+  useEffect(() => {
+    void loadStoreContext();
+  }, [loadStoreContext]);
+
   useEffect(() => {
     if (!vendor) return;
-    const key = `novamarket_seller_thread_${vendor.id}`;
-    const saved = localStorage.getItem(key) || makeThreadId(vendor.id);
-    localStorage.setItem(key, saved);
-    setThreadId(saved);
+    const list = loadSessions(vendor.id);
+    setSessions(list);
+    setThreadId(list[0].threadId);
   }, [vendor]);
+
+  const productsById = useMemo(() => {
+    const m: Record<number, Product> = {};
+    products.forEach((p) => {
+      m[p.id] = p;
+    });
+    return m;
+  }, [products]);
+
+  const productsBySku = useMemo(() => {
+    const m: Record<string, Product> = {};
+    products.forEach((p) => {
+      m[p.sku.toUpperCase()] = p;
+    });
+    return m;
+  }, [products]);
+
+  const ordersById = useMemo(() => {
+    const m: Record<number, Order> = {};
+    orders.forEach((o) => {
+      m[o.id] = o;
+    });
+    return m;
+  }, [orders]);
 
   const hydrate = useCallback(async (tid: string) => {
     if (!tid) return;
     setHydrating(true);
+    setError(null);
+    setInspector(null);
+    setShowDeclineBox(false);
     try {
       const state = await fetchThreadState(tid);
       if (state.status === 'not_found') {
@@ -82,7 +197,11 @@ export function VendorAssistantView() {
       state.messages.forEach((m, idx) => {
         if (m.role === 'human') {
           rebuilt.push({ id: `h-${idx}`, role: 'user', content: m.content });
-        } else if (m.role === 'ai' && (!m.tool_calls || m.tool_calls.length === 0) && m.content) {
+        } else if (
+          m.role === 'ai' &&
+          (!m.tool_calls || m.tool_calls.length === 0) &&
+          m.content
+        ) {
           rebuilt.push({ id: `a-${idx}`, role: 'assistant', content: m.content });
         }
       });
@@ -102,17 +221,66 @@ export function VendorAssistantView() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, pendingActions]);
+  }, [messages, pendingActions, sending]);
 
   if (!vendor) return null;
 
+  const updateSessionTitle = (tid: string, firstPrompt: string) => {
+    setSessions((prev) => {
+      const next = prev.map((s) =>
+        s.threadId === tid
+          ? {
+              ...s,
+              title:
+                s.title === 'New Conversation'
+                  ? firstPrompt.slice(0, 42) + (firstPrompt.length > 42 ? '…' : '')
+                  : s.title,
+              updatedAt: new Date().toISOString(),
+            }
+          : s
+      );
+      saveSessions(vendor.id, next);
+      return next;
+    });
+  };
+
   const handleNewChat = () => {
-    const fresh = makeThreadId(vendor.id);
-    localStorage.setItem(storageKey, fresh);
-    setThreadId(fresh);
+    const fresh: ChatSessionMeta = {
+      threadId: makeThreadId(vendor.id),
+      title: 'New Conversation',
+      updatedAt: new Date().toISOString(),
+    };
+    const next = [fresh, ...sessions];
+    setSessions(next);
+    saveSessions(vendor.id, next);
+    setThreadId(fresh.threadId);
     setMessages([]);
     setPendingActions([]);
+    setInspector(null);
     setError(null);
+  };
+
+  const handleDeleteSession = (tid: string) => {
+    const remaining = sessions.filter((s) => s.threadId !== tid);
+    if (remaining.length === 0) {
+      const fresh: ChatSessionMeta = {
+        threadId: makeThreadId(vendor.id),
+        title: 'New Conversation',
+        updatedAt: new Date().toISOString(),
+      };
+      setSessions([fresh]);
+      saveSessions(vendor.id, [fresh]);
+      setThreadId(fresh.threadId);
+      setMessages([]);
+      setPendingActions([]);
+      setInspector(null);
+      return;
+    }
+    setSessions(remaining);
+    saveSessions(vendor.id, remaining);
+    if (tid === threadId) {
+      setThreadId(remaining[0].threadId);
+    }
   };
 
   const handleSend = async (promptText?: string) => {
@@ -121,6 +289,7 @@ export function VendorAssistantView() {
 
     setError(null);
     setInput('');
+    updateSessionTitle(threadId, text);
     setMessages((prev) => [
       ...prev,
       { id: `u-${Date.now()}`, role: 'user', content: text },
@@ -135,7 +304,10 @@ export function VendorAssistantView() {
         mcp_api_key: mcpKey?.api_key,
       });
 
+      if (res.telemetry) setLatestTelemetry(res.telemetry);
+
       if (res.status === 'awaiting_approval') {
+        void loadStoreContext();
         setPendingActions(res.pending_actions);
         setMessages((prev) => [
           ...prev,
@@ -144,6 +316,7 @@ export function VendorAssistantView() {
             role: 'system',
             status: 'awaiting_approval',
             content: res.response,
+            telemetry: res.telemetry,
           },
         ]);
       } else {
@@ -155,6 +328,7 @@ export function VendorAssistantView() {
             role: res.status === 'blocked' ? 'system' : 'assistant',
             status: res.status,
             content: res.response,
+            telemetry: res.telemetry,
           },
         ]);
       }
@@ -162,7 +336,7 @@ export function VendorAssistantView() {
       setError(
         err instanceof ApiError
           ? err.message
-          : 'Unable to reach your AI Assistant right now.'
+          : 'Unable to reach your AI Co-Pilot right now.'
       );
     } finally {
       setSending(false);
@@ -185,6 +359,9 @@ export function VendorAssistantView() {
       );
       setPendingActions(res.pending_actions || []);
       setDeclineNote('');
+      setShowDeclineBox(false);
+      if (inspector?.kind === 'approval') setInspector(null);
+      if (res.telemetry) setLatestTelemetry(res.telemetry);
       setMessages((prev) => [
         ...prev,
         {
@@ -192,9 +369,13 @@ export function VendorAssistantView() {
           role: 'assistant',
           status: res.status,
           content: res.response,
+          telemetry: res.telemetry,
         },
       ]);
-      if (approved) void refreshVendor();
+      if (approved) {
+        void refreshVendor();
+        void loadStoreContext();
+      }
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Unable to complete action.'
@@ -204,83 +385,324 @@ export function VendorAssistantView() {
     }
   };
 
+  // Resolve a PendingAction into a human-friendly entity summary (with product image / order details)
+  const describeAction = (act: PendingAction) => {
+    const args = act.arguments || {};
+    const tool = act.tool_name;
+    const isDestructive =
+      tool.includes('delete') || tool.includes('refund');
+
+    // Product lookup
+    const rawProdId = Number(args.product_id ?? args.id);
+    const prod: Product | undefined =
+      (tool.includes('product') && !Number.isNaN(rawProdId)
+        ? productsById[rawProdId]
+        : undefined) ||
+      (typeof args.sku === 'string'
+        ? productsBySku[args.sku.toUpperCase()]
+        : undefined);
+
+    // Order lookup
+    const rawOrderId = Number(args.order_id ?? args.id);
+    const ord: Order | undefined =
+      tool.includes('order') || tool.includes('payment') || tool.includes('refund')
+        ? !Number.isNaN(rawOrderId)
+          ? ordersById[rawOrderId]
+          : undefined
+        : undefined;
+
+    // Order first item product thumbnail
+    const firstOrderItem = ord?.items?.[0];
+    const orderProd = firstOrderItem
+      ? (firstOrderItem.product_id
+          ? productsById[firstOrderItem.product_id]
+          : undefined) || productsBySku[firstOrderItem.product_sku.toUpperCase()]
+      : undefined;
+
+    const thumbUrl = resolveImageUrl(prod?.image_url || orderProd?.image_url);
+
+    // Build clear change rows
+    const changes: Array<{ label: string; before?: string; after: string }> = [];
+    if (tool === 'delete_product' && prod) {
+      changes.push({
+        label: 'Action',
+        after: `Permanently remove "${prod.name}" (${prod.sku}) from storefront`,
+      });
+    } else if (tool.includes('product')) {
+      if (args.price !== undefined) {
+        changes.push({
+          label: 'Selling Price',
+          before: prod ? formatINR(prod.price) : undefined,
+          after: formatINR(Number(args.price)),
+        });
+      }
+      if (args.mrp !== undefined) {
+        changes.push({
+          label: 'MRP',
+          before: prod?.mrp ? formatINR(prod.mrp) : undefined,
+          after: formatINR(Number(args.mrp)),
+        });
+      }
+      if (args.stock_quantity !== undefined) {
+        changes.push({
+          label: 'Stock',
+          before: prod ? `${prod.stock_quantity} units` : undefined,
+          after: `${args.stock_quantity} units`,
+        });
+      }
+      if (args.name !== undefined && (!prod || args.name !== prod.name)) {
+        changes.push({
+          label: 'Name',
+          before: prod?.name,
+          after: String(args.name),
+        });
+      }
+      if (args.description !== undefined) {
+        changes.push({
+          label: 'Description',
+          after: String(args.description),
+        });
+      }
+    } else if (tool === 'update_order_status') {
+      changes.push({
+        label: 'Fulfillment Status',
+        before: ord ? (ord.status === 'paid' ? 'Confirmed' : ord.status) : undefined,
+        after: String(args.status || '').toUpperCase(),
+      });
+    } else if (tool === 'refund_order') {
+      changes.push({
+        label: 'Refund Amount',
+        after: ord ? `${formatINR(ord.total_amount)} (Full Order)` : 'Full Order Refund',
+      });
+    }
+
+    // Fallback for any other arguments
+    if (changes.length === 0) {
+      Object.entries(args).forEach(([k, v]) => {
+        if (k === 'id' || k === 'product_id' || k === 'order_id') return;
+        changes.push({ label: formatActionLabel(k), after: String(v) });
+      });
+    }
+
+    return {
+      isDestructive,
+      prod,
+      ord,
+      thumbUrl,
+      changes,
+    };
+  };
+
   const quickPrompts = [
-    'Summarize our sales revenue and low-stock products.',
-    'What is our return policy for customers?',
-    'Change product #1 price to $1449.00 and update its description.',
-    'Check our latest confirmed order and mark it as shipped.',
-    'Check order #1 and refund the entire order.',
+    {
+      title: 'Store Performance',
+      prompt: 'Summarize our sales revenue and low-stock products.',
+    },
+    {
+      title: 'Hybrid RAG Policy',
+      prompt: 'What is our return policy for opened air fryers?',
+    },
+    {
+      title: 'HITL Price Update',
+      prompt: 'Update Cast Iron Skillet HK-CKW-001 price to ₹2,099.',
+    },
+    {
+      title: 'HITL Order Fulfillment',
+      prompt: 'Check our latest confirmed order and mark it as shipped.',
+    },
   ];
 
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">
-            Store AI Operations Assistant
-          </h1>
-          <p className="mt-1 text-sm text-slate-500">
-            Ask questions about sales, inventory, and policies — or delegate
-            order updates and refunds with manager approval.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={handleNewChat}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-        >
-          <MessageSquarePlus className="h-4 w-4" />
-          <span>New Conversation</span>
-        </button>
-      </div>
+  const activeSession = sessions.find((s) => s.threadId === threadId);
 
-      <div className="grid gap-6 lg:grid-cols-12">
-        {/* Chat Panel */}
-        <div className="flex h-[560px] flex-col rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
-          <div className="flex-1 space-y-4 overflow-y-auto p-5">
+  return (
+    <div className="relative flex h-[calc(100vh-5rem)] min-h-[600px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      {/* 1. LEFT GEMINI-STYLE CHAT HISTORY SIDEBAR */}
+      {historyOpen && (
+        <aside className="flex w-64 shrink-0 flex-col border-r border-slate-200 bg-slate-50/80">
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-3.5 py-3">
+            <button
+              type="button"
+              onClick={handleNewChat}
+              className="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-indigo-700"
+            >
+              <Plus className="h-4 w-4" />
+              <span>New Chat</span>
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto px-2.5 py-3">
+            <p className="mb-2 px-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Recent Conversations
+            </p>
+            <div className="space-y-1">
+              {sessions.map((s) => {
+                const isActive = s.threadId === threadId;
+                return (
+                  <div
+                    key={s.threadId}
+                    className={`group flex items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-xs transition ${
+                      isActive
+                        ? 'bg-indigo-50 font-semibold text-indigo-800'
+                        : 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-900'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setThreadId(s.threadId)}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+                    >
+                      <MessageSquare
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          isActive ? 'text-indigo-600' : 'text-slate-400'
+                        }`}
+                      />
+                      <span className="truncate">{s.title}</span>
+                    </button>
+                    <button
+                      type="button"
+                      title="Delete chat"
+                      onClick={() => setConfirmDelete(s)}
+                      className="cursor-pointer rounded p-1 text-slate-400 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="border-t border-slate-200/80 px-3.5 py-2.5 text-[10px] text-slate-400">
+            <div className="flex items-center gap-1.5 font-mono">
+              <Database className="h-3 w-3 text-indigo-500" />
+              <span>PostgreSQL Checkpointed</span>
+            </div>
+          </div>
+        </aside>
+      )}
+
+      {/* 2. CENTER FULL-WIDTH GEMINI-STYLE CHAT CANVAS */}
+      <div className="flex min-w-0 flex-1 flex-col bg-white">
+        {/* Clean Top Bar */}
+        <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setHistoryOpen((v) => !v)}
+              title={historyOpen ? 'Hide chat sidebar' : 'Show chat sidebar'}
+              className="cursor-pointer rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            >
+              <PanelLeft className="h-4 w-4" />
+            </button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="truncate text-sm font-bold text-slate-900">
+                  {activeSession?.title || 'Store AI Co-Pilot'}
+                </h1>
+                <span className="hidden rounded-full bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 sm:inline-block">
+                  MCP + HITL Co-Pilot
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {pendingActions.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setInspector({
+                    kind: 'approval',
+                    actions: pendingActions,
+                    telemetry: latestTelemetry,
+                  })
+                }
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
+              >
+                <AlertTriangle className="h-3.5 w-3.5" />
+                <span>1 Pending Approval</span>
+              </button>
+            )}
+            {latestTelemetry && (
+              <button
+                type="button"
+                onClick={() =>
+                  setInspector((cur) =>
+                    cur
+                      ? null
+                      : {
+                          kind:
+                            pendingActions.length > 0 ? 'approval' : 'telemetry',
+                          actions: pendingActions,
+                          telemetry: latestTelemetry,
+                        }
+                  )
+                }
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+              >
+                <Code2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Inspector</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Chat Message Stream */}
+        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+          <div className="mx-auto max-w-3xl space-y-5">
             {hydrating && (
-              <div className="flex items-center justify-center py-8 text-xs text-slate-400">
+              <div className="flex items-center justify-center py-12 text-xs text-slate-400">
                 <Loader2 className="mr-2 h-4 w-4 animate-spin text-indigo-600" />
-                Loading conversation history...
+                Restoring conversation from PostgreSQL checkpoint...
               </div>
             )}
 
+            {/* Gemini-Style Centered Greeting */}
             {!hydrating && messages.length === 0 && (
-              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center">
-                <Bot className="mx-auto h-9 w-9 text-indigo-600" />
-                <p className="mt-2.5 text-sm font-bold text-slate-900">
-                  How can I help run {vendor.name} today?
+              <div className="py-10 text-center">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-md">
+                  <Sparkles className="h-6 w-6" />
+                </div>
+                <h2 className="mt-4 bg-gradient-to-r from-indigo-600 via-violet-600 to-slate-900 bg-clip-text text-2xl font-extrabold text-transparent sm:text-3xl">
+                  Hello, {vendor.name}
+                </h2>
+                <p className="mx-auto mt-2 max-w-lg text-sm text-slate-500">
+                  Ask me about sales, stock, or store policies — or ask me to
+                  update prices, ship orders, or process refunds with inline
+                  approval right here in chat.
                 </p>
-                <p className="mx-auto mt-1 max-w-md text-xs text-slate-500">
-                  I can inspect orders, answer policy questions, update shipment
-                  statuses, manage inventory, and process refunds once you
-                  approve them.
-                </p>
-                <div className="mt-4 flex flex-wrap justify-center gap-2">
-                  {quickPrompts.map((p) => (
+
+                <div className="mt-7 grid gap-2.5 text-left sm:grid-cols-2">
+                  {quickPrompts.map((item) => (
                     <button
-                      key={p}
+                      key={item.title}
                       type="button"
-                      onClick={() => handleSend(p)}
-                      className="cursor-pointer rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-indigo-400 hover:text-indigo-700"
+                      onClick={() => handleSend(item.prompt)}
+                      className="group cursor-pointer rounded-2xl border border-slate-200 bg-slate-50/60 p-4 transition hover:border-indigo-300 hover:bg-indigo-50/40"
                     >
-                      {p}
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-600">
+                        {item.title}
+                      </p>
+                      <p className="mt-1 text-xs font-medium text-slate-700 group-hover:text-slate-900">
+                        {item.prompt}
+                      </p>
                     </button>
                   ))}
                 </div>
               </div>
             )}
 
+            {/* Messages */}
             {messages.map((m) => (
               <div
                 key={m.id}
-                className={`flex gap-2.5 ${
+                className={`flex gap-3 ${
                   m.role === 'user' ? 'justify-end' : 'justify-start'
                 }`}
               >
                 {m.role !== 'user' && (
                   <div
-                    className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
+                    className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
                       m.status === 'blocked'
                         ? 'bg-rose-100 text-rose-700'
                         : m.status === 'awaiting_approval'
@@ -299,45 +721,264 @@ export function VendorAssistantView() {
                 )}
 
                 <div
-                  className={`max-w-[85%] rounded-xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
+                  className={`max-w-[84%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                     m.role === 'user'
-                      ? 'bg-indigo-600 text-white'
+                      ? 'whitespace-pre-wrap bg-indigo-600 text-white shadow-2xs'
                       : m.status === 'blocked'
                         ? 'border border-rose-200 bg-rose-50 text-rose-900'
                         : m.status === 'awaiting_approval'
-                          ? 'border border-amber-200 bg-amber-50 text-amber-900'
-                          : 'border border-slate-200 bg-slate-50 text-slate-900'
+                          ? 'border border-amber-200 bg-amber-50/70 text-amber-950'
+                          : 'border border-slate-200 bg-slate-50/70 text-slate-900'
                   }`}
                 >
-                  {m.content}
+                  {m.role === 'user' ? (
+                    <div>{m.content}</div>
+                  ) : (
+                    <MarkdownMessage content={m.content} />
+                  )}
+                  {m.role !== 'user' && m.telemetry && (
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex-1">
+                        <AiTraceBadge telemetry={m.telemetry} />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInspector({
+                            kind: 'telemetry',
+                            telemetry: m.telemetry,
+                            messageSnippet: m.content.slice(0, 140),
+                          })
+                        }
+                        className="mt-2 shrink-0 cursor-pointer text-[10px] font-semibold text-indigo-600 hover:underline"
+                      >
+                        Details →
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {m.role === 'user' && (
-                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-700">
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-700">
                     <User className="h-4 w-4" />
                   </div>
                 )}
               </div>
             ))}
 
-            {sending && (
-              <div className="flex items-center gap-2 text-xs text-slate-500">
-                <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-                <span>Assistant is working on your request...</span>
+            {/* INLINE HITL APPROVAL CARD RIGHT INSIDE THE CHAT STREAM */}
+            {pendingActions.length > 0 && (
+              <div className="flex gap-3">
+                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700">
+                  <AlertTriangle className="h-4 w-4" />
+                </div>
+
+                <div className="w-full max-w-[88%] overflow-hidden rounded-2xl border-2 border-amber-300 bg-white shadow-md">
+                  {/* Top Approval Banner */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-3">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex h-2 w-2 rounded-full bg-amber-500" />
+                      <span className="text-xs font-extrabold text-amber-950">
+                        Manager Approval Required
+                      </span>
+                      <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                        HITL Paused
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setInspector({
+                          kind: 'approval',
+                          actions: pendingActions,
+                          telemetry: latestTelemetry,
+                        })
+                      }
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-900 transition hover:bg-amber-100"
+                    >
+                      <Code2 className="h-3.5 w-3.5" />
+                      <span>View Technical Details</span>
+                      <ArrowRight className="h-3 w-3" />
+                    </button>
+                  </div>
+
+                  {/* Rich Visual Preview of Each Proposed Action */}
+                  <div className="space-y-3 p-4">
+                    {pendingActions.map((act) => {
+                      const info = describeAction(act);
+
+                      return (
+                        <div
+                          key={act.tool_call_id}
+                          className={`rounded-xl border p-3.5 ${
+                            info.isDestructive
+                              ? 'border-rose-200 bg-rose-50/40'
+                              : 'border-slate-200 bg-slate-50/60'
+                          }`}
+                        >
+                          <div className="flex items-start gap-3.5">
+                            {/* Product / Order Thumbnail */}
+                            <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white">
+                              {info.thumbUrl ? (
+                                <img
+                                  src={info.thumbUrl}
+                                  alt="Affected item"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <div className="flex h-full items-center justify-center text-slate-300">
+                                  <ImageIcon className="h-6 w-6" />
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Human-Readable Title & Diff */}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`rounded-md px-2 py-0.5 text-[11px] font-extrabold ${
+                                    info.isDestructive
+                                      ? 'bg-rose-600 text-white'
+                                      : 'bg-indigo-600 text-white'
+                                  }`}
+                                >
+                                  {formatActionLabel(act.tool_name)}
+                                </span>
+                                {info.prod && (
+                                  <span className="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700">
+                                    {info.prod.sku}
+                                  </span>
+                                )}
+                                {info.ord && (
+                                  <span className="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700">
+                                    {formatOrderCode(info.ord.id)}
+                                  </span>
+                                )}
+                              </div>
+
+                              {info.prod && (
+                                <p className="mt-1 text-sm font-bold text-slate-900">
+                                  {info.prod.name}
+                                </p>
+                              )}
+                              {info.ord && (
+                                <p className="mt-1 text-sm font-bold text-slate-900">
+                                  {info.ord.customer_name} •{' '}
+                                  {formatINR(info.ord.total_amount)} (
+                                  {info.ord.quantity} item
+                                  {info.ord.quantity === 1 ? '' : 's'})
+                                </p>
+                              )}
+
+                              {/* Clean Before -> After Pills */}
+                              <div className="mt-2 space-y-1">
+                                {info.changes.map((c) => (
+                                  <div
+                                    key={c.label}
+                                    className="flex flex-wrap items-center gap-1.5 text-xs"
+                                  >
+                                    <span className="font-semibold text-slate-500">
+                                      {c.label}:
+                                    </span>
+                                    {c.before && (
+                                      <>
+                                        <span className="font-mono text-slate-400 line-through">
+                                          {c.before}
+                                        </span>
+                                        <ArrowRight className="h-3 w-3 text-slate-400" />
+                                      </>
+                                    )}
+                                    <span className="font-mono font-bold text-slate-900">
+                                      {c.after}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {/* Optional Decline Reason */}
+                    {showDeclineBox && (
+                      <input
+                        type="text"
+                        value={declineNote}
+                        onChange={(e) => setDeclineNote(e.target.value)}
+                        placeholder="Optional reason for declining (sent back to the AI)..."
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-rose-500 focus:outline-none"
+                      />
+                    )}
+
+                    {/* Inline Approve / Decline Buttons */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowDeclineBox((v) => !v)}
+                        className="cursor-pointer text-[11px] font-semibold text-slate-500 hover:text-slate-800"
+                      >
+                        {showDeclineBox ? 'Hide note' : '+ Add decline note'}
+                      </button>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={deciding}
+                          onClick={() => handleDecision(false)}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          <span>Decline</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deciding}
+                          onClick={() => handleDecision(true)}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          {deciding ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Check className="h-3.5 w-3.5" />
+                          )}
+                          <span>Approve &amp; Execute</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
+
+            {sending && (
+              <div className="flex items-center gap-2.5 text-xs text-slate-500">
+                <div className="flex h-7 w-7 items-center justify-center rounded-full bg-indigo-50 text-indigo-600">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                </div>
+                <span>Thinking &amp; invoking MCP tools...</span>
+              </div>
+            )}
+
             <div ref={bottomRef} />
           </div>
+        </div>
 
-          {error && (
-            <div className="mx-4 mb-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+        {/* Error Strip */}
+        {error && (
+          <div className="mx-auto mb-2 w-full max-w-3xl px-4">
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-800">
               {error}
             </div>
-          )}
+          </div>
+        )}
 
+        {/* Gemini-Style Centered Floating Prompt Composer */}
+        <div className="border-t border-slate-100 bg-white px-4 py-3.5 sm:px-8">
           <form
             onSubmit={handleFormSubmit}
-            className="flex items-center gap-2 border-t border-slate-200 p-3.5"
+            className="mx-auto flex max-w-3xl items-center gap-2 rounded-2xl border border-slate-300 bg-slate-50/70 p-1.5 shadow-2xs focus-within:border-indigo-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-indigo-500/15"
           >
             <input
               type="text"
@@ -346,124 +987,179 @@ export function VendorAssistantView() {
               disabled={sending || pendingActions.length > 0}
               placeholder={
                 pendingActions.length > 0
-                  ? 'Review and approve or decline the pending request on the right...'
-                  : 'Ask your store assistant...'
+                  ? 'Approve or decline the pending action above to continue...'
+                  : `Ask ${vendor.name} AI Co-Pilot anything...`
               }
-              className="flex-1 rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none disabled:bg-slate-100"
+              className="flex-1 bg-transparent px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-60"
             />
             <button
               type="submit"
               disabled={sending || !input.trim() || pendingActions.length > 0}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-indigo-700 disabled:opacity-40"
             >
-              <Send className="h-4 w-4" />
+              <Send className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Send</span>
             </button>
           </form>
         </div>
+      </div>
 
-        {/* Manager Approval Panel */}
-        <div className="lg:col-span-4">
-          <div
-            className={`rounded-2xl border p-5 shadow-2xs ${
-              pendingActions.length > 0
-                ? 'border-amber-400 bg-amber-50/70 ring-2 ring-amber-400/20'
-                : 'border-slate-200 bg-white'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <AlertTriangle
-                  className={`h-5 w-5 ${
-                    pendingActions.length > 0 ? 'text-amber-600' : 'text-slate-400'
-                  }`}
-                />
-                <h2 className="text-sm font-bold text-slate-900">
-                  Pending Approvals
-                </h2>
+      {/* 3. RIGHT SLIDE-OVER TECHNICAL INSPECTOR (OPENS ONLY ON CLICKING "DETAILS") */}
+      {inspector && (
+        <aside className="flex w-80 shrink-0 flex-col border-l border-slate-200 bg-slate-50 sm:w-96">
+          <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3">
+            <div className="flex items-center gap-2">
+              <Cpu className="h-4 w-4 text-indigo-600" />
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
+                AI Engineering Inspector
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => setInspector(null)}
+              className="cursor-pointer rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            >
+              <PanelRightClose className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs">
+            {/* LangGraph Checkpoint Info */}
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Session State
+              </p>
+              <div className="mt-2 space-y-1.5 font-mono text-[11px]">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">thread_id</span>
+                  <span className="truncate font-semibold text-slate-900">
+                    {threadId}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">checkpointer</span>
+                  <span className="font-semibold text-indigo-700">
+                    AsyncPostgresSaver
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">tenant_scope</span>
+                  <span className="font-semibold text-emerald-700">
+                    vendor_id={vendor.id}
+                  </span>
+                </div>
               </div>
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                  pendingActions.length > 0
-                    ? 'bg-amber-200 text-amber-900'
-                    : 'bg-slate-100 text-slate-500'
-                }`}
-              >
-                {pendingActions.length}
-              </span>
             </div>
 
-            {pendingActions.length > 0 ? (
-              <div className="mt-4 space-y-4">
-                <p className="text-xs leading-relaxed text-amber-900">
-                  Your assistant is ready to make a change to your store. Review
-                  the details below before confirming:
+            {/* Raw MCP Tool Call Payload (when inspecting an Approval) */}
+            {inspector.actions && inspector.actions.length > 0 && (
+              <div className="rounded-xl border border-amber-200 bg-white p-3.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700">
+                  Paused MCP Write Tool Payload (JSON)
                 </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  This exact JSON-RPC call is frozen in PostgreSQL and will only
+                  be forwarded to the MCP Gateway if you click Approve.
+                </p>
+                <pre className="mt-2.5 max-h-60 overflow-auto rounded-xl bg-slate-900 p-3 font-mono text-[11px] leading-relaxed text-emerald-300">
+                  {JSON.stringify(inspector.actions, null, 2)}
+                </pre>
+              </div>
+            )}
 
-                {pendingActions.map((act) => (
-                  <div
-                    key={act.tool_call_id}
-                    className="rounded-xl border border-amber-200 bg-white p-3.5"
-                  >
-                    <span className="text-xs font-bold text-slate-900">
-                      {formatActionLabel(act.tool_name)}
+            {/* Pipeline Telemetry */}
+            {inspector.telemetry && (
+              <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Execution Summary
+                </p>
+                <div className="mt-2 space-y-1.5 text-[11px]">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">End-to-End Latency</span>
+                    <span className="font-mono font-bold text-indigo-700">
+                      {inspector.telemetry.latency_ms} ms
                     </span>
-                    <div className="mt-2 space-y-1 rounded-lg bg-slate-50 p-2.5 text-xs">
-                      {Object.entries(act.arguments).map(([k, v]) => (
-                        <div key={k} className="flex justify-between gap-2">
-                          <span className="font-medium text-slate-500">{k}</span>
-                          <span className="font-mono font-semibold text-slate-900">
-                            {String(v)}
-                          </span>
-                        </div>
+                  </div>
+                </div>
+
+                {inspector.telemetry.tools_invoked.length > 0 && (
+                  <div className="mt-3 border-t border-slate-100 pt-2.5">
+                    <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Functions Executed
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {inspector.telemetry.tools_invoked.map((t) => (
+                        <span
+                          key={t.name}
+                          className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-800"
+                        >
+                          {t.name} ({t.type})
+                        </span>
                       ))}
                     </div>
                   </div>
-                ))}
+                )}
 
-                <input
-                  type="text"
-                  value={declineNote}
-                  onChange={(e) => setDeclineNote(e.target.value)}
-                  placeholder="Optional note if declining..."
-                  className="w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs focus:border-amber-500 focus:outline-none"
-                />
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    disabled={deciding}
-                    onClick={() => handleDecision(true)}
-                    className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-                  >
-                    {deciding ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Check className="h-4 w-4" />
-                    )}
-                    <span>Approve</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={deciding}
-                    onClick={() => handleDecision(false)}
-                    className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-3 py-2.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
-                  >
-                    <X className="h-4 w-4" />
-                    <span>Decline</span>
-                  </button>
-                </div>
+                <a
+                  href="https://langfuse.merishiksha.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-[11px] font-bold text-white hover:bg-slate-800"
+                >
+                  <span>Inspect Live Trace in Langfuse</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
               </div>
-            ) : (
-              <p className="mt-3 text-xs leading-relaxed text-slate-500">
-                No actions waiting for approval. Read-only checks run instantly,
-                while sensitive store changes (refunds, status updates, inventory
-                edits) always ask for your confirmation here first.
-              </p>
             )}
           </div>
+        </aside>
+      )}
+
+      {/* Delete Chat Confirmation Popup Modal */}
+      {confirmDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs"
+            onClick={() => setConfirmDelete(null)}
+          />
+          <div className="relative z-10 w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-100 text-rose-600">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Delete this conversation?
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  &ldquo;<span className="font-semibold text-slate-800">{confirmDelete.title}</span>&rdquo;
+                  will be removed from your recent chats sidebar.
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(null)}
+                className="cursor-pointer rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = confirmDelete.threadId;
+                  setConfirmDelete(null);
+                  handleDeleteSession(targetId);
+                }}
+                className="cursor-pointer rounded-lg bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-rose-700"
+              >
+                Delete Chat
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

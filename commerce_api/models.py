@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import List, Optional
@@ -7,6 +8,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -62,6 +64,13 @@ class Product(Base):
     __table_args__ = (UniqueConstraint("vendor_id", "sku", name="uq_products_vendor_sku"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(
+        String(32),
+        unique=True,
+        nullable=False,
+        index=True,
+        default=lambda: f"prd_{uuid.uuid4().hex[:10]}",
+    )
     vendor_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("vendors.id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -69,6 +78,9 @@ class Product(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     category: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    image_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    mrp: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 2), nullable=True)
+    discount_percent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     price: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     stock_quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -140,7 +152,7 @@ class Payment(Base):
     )
     transaction_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
-    currency: Mapped[str] = mapped_column(String(8), nullable=False, default="USD")
+    currency: Mapped[str] = mapped_column(String(8), nullable=False, default="INR")
     payment_method: Mapped[str] = mapped_column(String(50), nullable=False, default="card_dummy")
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="succeeded")
     created_at: Mapped[datetime] = mapped_column(
@@ -190,6 +202,21 @@ class Notification(Base):
     message: Mapped[str] = mapped_column(Text, nullable=False)
     event_type: Mapped[str] = mapped_column(String(50), nullable=False, default="order_update")
     is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class StoredImage(Base):
+    __tablename__ = "stored_images"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    vendor_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("vendors.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False, default="image/jpeg")
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
