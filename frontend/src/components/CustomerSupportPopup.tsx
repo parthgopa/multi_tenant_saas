@@ -82,7 +82,7 @@ export function CustomerSupportPopup() {
           },
         ]);
         if (res.actions_taken.includes('refund_my_order')) {
-          window.dispatchEvent(new CustomEvent('novamarket:orders-updated'));
+          window.dispatchEvent(new CustomEvent('ether:orders-updated'));
         }
       } catch (err) {
         setMessages((prev) => [
@@ -112,8 +112,8 @@ export function CustomerSupportPopup() {
         void sendPrompt(custom.detail.prompt);
       }
     };
-    window.addEventListener('novamarket:ask-support', handler);
-    return () => window.removeEventListener('novamarket:ask-support', handler);
+    window.addEventListener('ether:ask-support', handler);
+    return () => window.removeEventListener('ether:ask-support', handler);
   }, [sendPrompt]);
 
   // Only show for signed-in shoppers on storefront/product/orders pages
@@ -150,7 +150,7 @@ export function CustomerSupportPopup() {
               </div>
               <div>
                 <p className="text-xs font-bold leading-tight">
-                  NovaMarket AI Support
+                  Ether AI Support
                 </p>
                 <p className="text-[10px] text-indigo-100">
                   Order tracking • Policies • Refunds

@@ -4,7 +4,6 @@ import {
   Home,
   LogOut,
   Package,
-  ShoppingBag,
   ShoppingCart,
   Store,
   User,
@@ -33,13 +32,15 @@ export function Navbar() {
     <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-4 sm:px-6 lg:px-8">
         <div className="flex items-center gap-3 sm:gap-5">
-          <Link to="/" className="flex items-center gap-2 text-slate-900">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs">
-              <ShoppingBag className="h-5 w-5" />
-            </div>
+          <Link to="/" className="flex items-center gap-2.5 text-slate-900">
+            <img
+              src="/ether-icon.jpg"
+              alt="Ether"
+              className="h-9 w-9 rounded-xl object-cover shadow-xs ring-1 ring-indigo-500/20"
+            />
             <div className="leading-tight">
-              <span className="block text-base font-bold tracking-tight sm:text-lg">
-                NovaMarket
+              <span className="block text-base font-extrabold tracking-tight sm:text-lg">
+                Ether
               </span>
               <span className="hidden text-[10px] font-medium text-slate-400 sm:block">
                 AI-Powered Home &amp; Kitchen

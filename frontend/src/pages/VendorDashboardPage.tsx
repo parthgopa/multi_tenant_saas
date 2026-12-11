@@ -10,7 +10,6 @@ import {
   Shield,
   ShoppingBag,
   ShoppingCart,
-  Store,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -55,12 +54,16 @@ export function VendorDashboardPage() {
       {/* Brand Header */}
       <div className="flex h-16 items-center justify-between border-b border-slate-800 px-5">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500 text-white">
-            <Store className="h-4 w-4" />
-          </div>
+          <img
+            src="/ether-icon.jpg"
+            alt="Ether"
+            className="h-8 w-8 rounded-lg object-cover ring-1 ring-white/15"
+          />
           <div className="leading-tight">
-            <span className="block text-sm font-bold text-white">Seller Hub</span>
-            <span className="block text-[11px] text-slate-400">NovaMarket</span>
+            <span className="block text-sm font-extrabold tracking-tight text-white">
+              Ether
+            </span>
+            <span className="block text-[11px] text-slate-400">Seller Hub</span>
           </div>
         </div>
         <button

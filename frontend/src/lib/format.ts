@@ -13,7 +13,7 @@ export function formatINR(value: number | string | null | undefined): string {
 }
 
 export function formatOrderCode(orderId: number): string {
-  return `NM-${String(orderId).padStart(4, '0')}`;
+  return `ET-${String(orderId).padStart(4, '0')}`;
 }
 
 export function resolveImageUrl(url: string | null | undefined): string | null {

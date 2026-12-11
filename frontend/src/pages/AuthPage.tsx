@@ -166,7 +166,7 @@ export function AuthPage({ mode }: AuthPageProps) {
               : 'Seller Hub Sign In'
             : accountType === 'customer'
               ? 'Create Shopper Account'
-              : 'Open Your NovaMarket Store'}
+              : 'Open Your Ether Store'}
         </h1>
         <p className="mt-1 text-xs text-slate-500">
           {accountType === 'customer'
@@ -343,7 +343,7 @@ export function AuthPage({ mode }: AuthPageProps) {
         <p className="mt-5 text-center text-xs text-slate-500">
           {mode === 'login' ? (
             <>
-              New to NovaMarket?{' '}
+              New to Ether?{' '}
               <Link
                 to={`/register?role=${accountType}`}
                 className="font-semibold text-indigo-600 hover:text-indigo-700"

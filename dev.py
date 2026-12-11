@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-command local development launcher for NovaMarket (all 4 services in 1 terminal).
+"""One-command local development launcher for Ether (all 4 services in 1 terminal).
 
 Usage:
     python3 dev.py                # Starts commerce_api, mcp_gateway, agent_api, and frontend
@@ -87,7 +87,7 @@ def shutdown_all(*_args) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Start all NovaMarket dev services in one command.")
+    parser = argparse.ArgumentParser(description="Start all Ether dev services in one command.")
     parser.add_argument("--backend-only", action="store_true", help="Run only the 3 Python backend services.")
     args = parser.parse_args()
 
@@ -125,7 +125,7 @@ def main() -> None:
         start_service("frontend", ["npm", "run", "dev"], ROOT / "frontend")
 
     print("\n============================================================")
-    print("  NovaMarket Local Stack Running (Press Ctrl+C to stop all)")
+    print("  Ether Local Stack Running (Press Ctrl+C to stop all)")
     if not args.backend_only:
         print("  Storefront & Seller Hub : http://localhost:5173")
     print("  Commerce API            : http://localhost:8010/docs")

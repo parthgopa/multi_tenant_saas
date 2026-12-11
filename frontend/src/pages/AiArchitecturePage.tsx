@@ -141,7 +141,7 @@ export function AiArchitecturePage() {
               Multi-Tenant SaaS-to-Agent MCP Gateway Architecture
             </h1>
             <p className="mt-2 max-w-2xl text-sm text-slate-300">
-              Live technical telemetry behind NovaMarket: inspect real-time
+              Live technical telemetry behind Ether: inspect real-time
               service health, test PostgreSQL Hybrid RAG (pgvector + tsvector
               RRF), browse dynamically generated MCP tools, and jump directly to
               Langfuse OTLP traces.

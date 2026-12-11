@@ -69,7 +69,9 @@ function formatActionLabel(toolName: string): string {
 
 function loadSessions(vendorId: number): ChatSessionMeta[] {
   try {
-    const raw = localStorage.getItem(`novamarket_seller_sessions_${vendorId}`);
+    const raw =
+      localStorage.getItem(`ether_seller_sessions_${vendorId}`) ||
+      localStorage.getItem(`novamarket_seller_sessions_${vendorId}`);
     if (raw) {
       const parsed = JSON.parse(raw) as ChatSessionMeta[];
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -84,7 +86,7 @@ function loadSessions(vendorId: number): ChatSessionMeta[] {
     updatedAt: new Date().toISOString(),
   };
   localStorage.setItem(
-    `novamarket_seller_sessions_${vendorId}`,
+    `ether_seller_sessions_${vendorId}`,
     JSON.stringify([initial])
   );
   return [initial];
@@ -93,7 +95,7 @@ function loadSessions(vendorId: number): ChatSessionMeta[] {
 function saveSessions(vendorId: number, list: ChatSessionMeta[]) {
   try {
     localStorage.setItem(
-      `novamarket_seller_sessions_${vendorId}`,
+      `ether_seller_sessions_${vendorId}`,
       JSON.stringify(list)
     );
   } catch {

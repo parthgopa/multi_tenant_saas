@@ -1,4 +1,4 @@
-# Deploying NovaMarket to Your Ubuntu VPS via Coolify
+# Deploying Ether to Your Ubuntu VPS via Coolify
 
 This project is packaged as a **single Docker Compose stack** where Nginx serves the React + Tailwind CSS v4 frontend and reverse-proxies all 3 backend services + WebSockets under **one single domain** (zero CORS errors, zero HTTPS mixed-content issues, and no extra firewall ports needed).
 
@@ -26,7 +26,7 @@ Internet (HTTPS / WSS)
 cd "/Users/parth/My Projects/Multi-Tenant SaaS"
 git init
 git add .
-git commit -m "Complete NovaMarket Multi-Tenant SaaS MCP Gateway & AI Ops Co-Pilot"
+git commit -m "Complete Ether Multi-Tenant SaaS MCP Gateway & AI Ops Co-Pilot"
 # Add your GitHub remote and push (ensure .env is NOT committed — .gitignore already excludes it!)
 git remote add origin https://github.com/<your-username>/<your-repo>.git
 git branch -M main

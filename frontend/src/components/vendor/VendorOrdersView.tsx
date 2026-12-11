@@ -258,7 +258,7 @@ export function VendorOrdersView() {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search NM-0001, buyer, SKU, item..."
+            placeholder="Search ET-0001, buyer, SKU, item..."
             className="w-full rounded-lg border border-slate-200 bg-white py-2 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
           />
         </div>

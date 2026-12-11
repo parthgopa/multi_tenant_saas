@@ -284,7 +284,7 @@ async def run_agent_turn(
 
     start = time.perf_counter()
     user_id = f"vendor_{vendor_id}"
-    tags = ["novamarket", "langgraph-mcp", "vendor-copilot"]
+    tags = ["ether", "langgraph-mcp", "vendor-copilot"]
 
     with trace_observation(
         "vendor-copilot-chat",
@@ -381,7 +381,7 @@ async def resume_agent_approval(
     vendor_id = snapshot.values.get("vendor_id", "unknown")
     user_id = f"vendor_{vendor_id}"
     action_label = "hitl_approve" if approved else "hitl_reject"
-    tags = ["novamarket", "langgraph-mcp", "vendor-copilot"]
+    tags = ["ether", "langgraph-mcp", "vendor-copilot"]
 
     with trace_observation(
         "vendor-copilot-hitl-resume",

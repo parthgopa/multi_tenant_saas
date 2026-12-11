@@ -9,7 +9,7 @@ import {
 } from 'react';
 import type { CartItem, StoreProductItem } from '../types/api';
 
-const CART_STORAGE_KEY = 'novamarket_cart_v1';
+const CART_STORAGE_KEY = 'ether_cart_v1';
 
 interface CartContextValue {
   items: CartItem[];

@@ -60,7 +60,7 @@ export function NotificationBell() {
               setToast((curr) => (curr?.id === incoming.id ? null : curr));
             }, 5000);
             // Notify MyOrdersPage to refresh order statuses immediately
-            window.dispatchEvent(new CustomEvent('novamarket:orders-updated'));
+            window.dispatchEvent(new CustomEvent('ether:orders-updated'));
           }
         } catch {
           // Ignore malformed frames

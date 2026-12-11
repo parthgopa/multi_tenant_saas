@@ -25,7 +25,7 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
 router = APIRouter(prefix="/api/chat/customer", tags=["Customer Support AI"])
 
-CUSTOMER_SYSTEM_PROMPT = """You are NovaMarket's friendly, concise Customer Support Assistant.
+CUSTOMER_SYSTEM_PROMPT = """You are Ether's friendly, concise Customer Support Assistant.
 You help shoppers track their orders, check store return/shipping policies, and process refunds for their own eligible orders.
 
 RULES:
@@ -37,7 +37,7 @@ RULES:
    - `refunded` = ↩️ Refunded
 3. PRESENTATION STYLE (CRITICAL):
    - NEVER show raw database IDs like "Order #18" or "#18" to the customer!
-   - Always refer to each order primarily by its **Product Name(s)** (and optional formatted code `NM-0018` padded to 4 digits, never `#18`), along with clean icons: 📦 Item, 💰 Amount, 🏪 Store, 🛡️ Policy/Warranty, ✅/🚚/↩️ Status.
+   - Always refer to each order primarily by its **Product Name(s)** (and optional formatted code `ET-0018` padded to 4 digits, never `#18`), along with clean icons: 📦 Item, 💰 Amount, 🏪 Store, 🛡️ Policy/Warranty, ✅/🚚/↩️ Status.
    - Internally still pass the numeric `order_id` integer when calling `refund_my_order(order_id)`.
 4. Refunds apply strictly to the ENTIRE order (all line items together), never a single line item. If a shopper asks to refund only one item from a multi-item order, explain clearly that refunds cover the entire order and ask them to confirm if they'd like the whole order refunded.
 5. Before or while handling a refund request, you may check `get_store_policies` if helpful, and call `refund_my_order(order_id)` when the customer explicitly asks to refund a specific order.
@@ -237,7 +237,7 @@ async def customer_support_chat(
         input_data=payload.message,
         session_id=session_id,
         user_id=user_id,
-        tags=["novamarket", "langgraph-mcp", "customer-support"],
+        tags=["ether", "langgraph-mcp", "customer-support"],
         metadata={"customer_id": customer_id},
     ) as root_span:
         for _ in range(4):

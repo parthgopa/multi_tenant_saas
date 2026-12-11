@@ -127,8 +127,8 @@ export function MyOrdersPage() {
 
   useEffect(() => {
     const onUpdated = () => void loadOrders();
-    window.addEventListener('novamarket:orders-updated', onUpdated);
-    return () => window.removeEventListener('novamarket:orders-updated', onUpdated);
+    window.addEventListener('ether:orders-updated', onUpdated);
+    return () => window.removeEventListener('ether:orders-updated', onUpdated);
   }, [loadOrders]);
 
   const counts = useMemo(() => {
@@ -177,7 +177,7 @@ export function MyOrdersPage() {
     const firstItem = order.items[0]?.product_name || 'my order';
     setSelectedOrderId(null);
     window.dispatchEvent(
-      new CustomEvent('novamarket:ask-support', {
+      new CustomEvent('ether:ask-support', {
         detail: {
           prompt: `Help me with my ${firstItem} order (${formatOrderCode(order.id)}) from ${order.vendor_name}.`,
         },

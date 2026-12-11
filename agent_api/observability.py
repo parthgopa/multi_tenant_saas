@@ -136,7 +136,7 @@ def build_langfuse_config(
     metadata: dict[str, Any] = {
         "langfuse_session_id": session_id,
         "langfuse_user_id": user_id,
-        "langfuse_tags": ["novamarket", "langgraph-mcp", role_tag],
+        "langfuse_tags": ["ether", "langgraph-mcp", role_tag],
     }
     if extra_metadata:
         metadata.update(extra_metadata)

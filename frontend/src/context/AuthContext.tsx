@@ -22,8 +22,8 @@ import type {
   VendorRegisterPayload,
 } from '../types/api';
 
-const VENDOR_TOKEN_KEY = 'novamarket_vendor_jwt';
-const CUSTOMER_TOKEN_KEY = 'novamarket_customer_jwt';
+const VENDOR_TOKEN_KEY = 'ether_vendor_jwt';
+const CUSTOMER_TOKEN_KEY = 'ether_customer_jwt';
 
 interface AuthContextValue {
   role: 'vendor' | 'customer' | null;

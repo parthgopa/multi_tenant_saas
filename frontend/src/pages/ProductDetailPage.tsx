@@ -105,7 +105,7 @@ export function ProductDetailPage() {
 
   const handleAskAi = () => {
     window.dispatchEvent(
-      new CustomEvent('novamarket:ask-support', {
+      new CustomEvent('ether:ask-support', {
         detail: {
           prompt: `Tell me the return policy and warranty for ${product.name} (SKU: ${product.sku}) from ${product.vendor_name}.`,
         },

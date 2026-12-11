@@ -9,7 +9,7 @@ from models import Notification
 
 
 def format_order_code(order_id: int) -> str:
-    return f"NM-{order_id:04d}"
+    return f"ET-{order_id:04d}"
 
 
 def summarize_product_names(names: Sequence[str], fallback: str = "your items") -> str:
