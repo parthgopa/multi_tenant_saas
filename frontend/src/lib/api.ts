@@ -239,6 +239,21 @@ export async function sendCustomerSupportMessage(
   });
 }
 
+export async function confirmCustomerRefund(
+  customerToken: string,
+  orderId: number,
+  confirmed: boolean
+): Promise<CustomerChatResponse> {
+  return apiRequest<CustomerChatResponse>(
+    `${AGENT_API_URL}/api/chat/customer/confirm-refund`,
+    {
+      method: 'POST',
+      headers: authHeaders(customerToken),
+      body: JSON.stringify({ order_id: orderId, confirmed }),
+    }
+  );
+}
+
 // ============================================================================
 // VENDOR AUTH & STORE OPERATIONS
 // ============================================================================

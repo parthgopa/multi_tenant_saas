@@ -136,10 +136,20 @@ export interface AiTelemetry {
   tools_invoked: AiTelemetryTool[];
 }
 
+export interface PendingCustomerRefund {
+  order_id: number;
+  order_code: string;
+  vendor_name: string;
+  total_amount: string;
+  status: string;
+  items: OrderLineItem[];
+}
+
 export interface CustomerChatResponse {
   status: string;
   response: string;
   actions_taken: string[];
+  pending_refund?: PendingCustomerRefund | null;
   telemetry?: AiTelemetry | null;
 }
 

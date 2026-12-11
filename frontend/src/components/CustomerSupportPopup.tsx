@@ -1,18 +1,26 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
+  AlertTriangle,
   Bot,
+  Check,
   Loader2,
   Maximize2,
   MessageCircle,
   Minimize2,
+  RotateCcw,
   Send,
   User,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { ApiError, sendCustomerSupportMessage } from '../lib/api';
-import type { AiTelemetry } from '../types/api';
+import {
+  ApiError,
+  confirmCustomerRefund,
+  sendCustomerSupportMessage,
+} from '../lib/api';
+import { formatINR } from '../lib/format';
+import type { AiTelemetry, PendingCustomerRefund } from '../types/api';
 import { AiTraceBadge } from './AiTraceBadge';
 import { MarkdownMessage } from './MarkdownMessage';
 
@@ -34,9 +42,12 @@ export function CustomerSupportPopup() {
       id: 'welcome',
       role: 'assistant',
       content:
-        'Hi! Ask me about HomeCraft Kitchen return policies, product warranties, live order tracking, or full-order refunds in ₹.',
+        'Hi! Ask me about store return policies, product warranties, live order tracking, or full-order refunds in ₹.',
     },
   ]);
+  const [pendingRefund, setPendingRefund] =
+    useState<PendingCustomerRefund | null>(null);
+  const [confirmingRefund, setConfirmingRefund] = useState(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -45,13 +56,13 @@ export function CustomerSupportPopup() {
 
   useEffect(() => {
     if (open) endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, open]);
+  }, [messages, pendingRefund, open]);
 
   const sendPrompt = useCallback(
     async (textOverride?: string) => {
       if (!customerToken) return;
       const text = (textOverride ?? input).trim();
-      if (!text || loading) return;
+      if (!text || loading || pendingRefund) return;
 
       const userMsg: ChatMsg = {
         id: `u-${Date.now()}`,
@@ -81,6 +92,9 @@ export function CustomerSupportPopup() {
             telemetry: res.telemetry,
           },
         ]);
+        if (res.status === 'awaiting_confirmation' && res.pending_refund) {
+          setPendingRefund(res.pending_refund);
+        }
         if (res.actions_taken.includes('refund_my_order')) {
           window.dispatchEvent(new CustomEvent('ether:orders-updated'));
         }
@@ -100,10 +114,50 @@ export function CustomerSupportPopup() {
         setLoading(false);
       }
     },
-    [customerToken, input, loading]
+    [customerToken, input, loading, pendingRefund]
   );
 
-  // Listen for "Ask AI Support" triggers from Product Detail pages
+  const handleRefundDecision = async (confirmed: boolean) => {
+    if (!customerToken || !pendingRefund || confirmingRefund) return;
+    setConfirmingRefund(true);
+    const targetOrderId = pendingRefund.order_id;
+    try {
+      const res = await confirmCustomerRefund(
+        customerToken,
+        targetOrderId,
+        confirmed
+      );
+      setPendingRefund(null);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `r-${Date.now()}`,
+          role: 'assistant',
+          content: res.response,
+          telemetry: res.telemetry,
+        },
+      ]);
+      if (res.actions_taken.includes('refund_my_order')) {
+        window.dispatchEvent(new CustomEvent('ether:orders-updated'));
+      }
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `re-${Date.now()}`,
+          role: 'assistant',
+          content:
+            err instanceof ApiError
+              ? err.message
+              : 'Unable to complete refund request.',
+        },
+      ]);
+    } finally {
+      setConfirmingRefund(false);
+    }
+  };
+
+  // Listen for "Ask AI Support" triggers from Product Detail & My Orders pages
   useEffect(() => {
     const handler = (e: Event) => {
       const custom = e as CustomEvent<{ prompt?: string }>;
@@ -116,7 +170,6 @@ export function CustomerSupportPopup() {
     return () => window.removeEventListener('ether:ask-support', handler);
   }, [sendPrompt]);
 
-  // Only show for signed-in shoppers on storefront/product/orders pages
   if (!customer || !customerToken || location.pathname.startsWith('/vendor')) {
     return null;
   }
@@ -223,10 +276,94 @@ export function CustomerSupportPopup() {
                 )}
               </div>
             ))}
+
+            {/* Inline Shopper Refund Confirmation Card */}
+            {pendingRefund && (
+              <div className="flex gap-2">
+                <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                </div>
+                <div className="w-full max-w-[88%] overflow-hidden rounded-xl border-2 border-amber-300 bg-white shadow-sm">
+                  <div className="flex items-center justify-between border-b border-amber-200 bg-amber-50 px-3 py-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-amber-950">
+                      <RotateCcw className="h-3.5 w-3.5 text-amber-700" />
+                      Confirm Full Order Refund
+                    </span>
+                    <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700">
+                      {pendingRefund.order_code}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2 p-3 text-xs">
+                    <p className="text-[11px] text-slate-500">
+                      Store:{' '}
+                      <strong className="text-slate-800">
+                        {pendingRefund.vendor_name}
+                      </strong>
+                    </p>
+
+                    <div className="divide-y divide-slate-100 rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1.5">
+                      {pendingRefund.items.map((it) => (
+                        <div
+                          key={it.id}
+                          className="flex items-center justify-between gap-2 py-1 text-[11px]"
+                        >
+                          <span className="truncate font-medium text-slate-800">
+                            {it.product_name} × {it.quantity}
+                          </span>
+                          <span className="shrink-0 font-mono font-semibold text-slate-700">
+                            {formatINR(it.line_total)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center justify-between pt-1">
+                      <span className="text-[11px] font-semibold text-slate-600">
+                        Total Refund Amount
+                      </span>
+                      <span className="font-mono text-sm font-extrabold text-rose-700">
+                        {formatINR(pendingRefund.total_amount)}
+                      </span>
+                    </div>
+
+                    <p className="text-[10px] text-slate-400">
+                      Refunds apply to the entire order and cannot be undone.
+                    </p>
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={confirmingRefund}
+                        onClick={() => handleRefundDecision(false)}
+                        className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>Cancel</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={confirmingRefund}
+                        onClick={() => handleRefundDecision(true)}
+                        className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg bg-rose-600 px-3 py-2 text-[11px] font-bold text-white shadow-xs hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        {confirmingRefund ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Check className="h-3.5 w-3.5" />
+                        )}
+                        <span>Confirm Refund</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {loading && (
               <div className="flex items-center gap-1.5 text-xs text-slate-500">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
-                <span>Querying Hybrid RAG &amp; order ledger...</span>
+                <span>Checking your account...</span>
               </div>
             )}
             <div ref={endRef} />
@@ -238,9 +375,9 @@ export function CustomerSupportPopup() {
               <button
                 key={chip}
                 type="button"
-                disabled={loading}
+                disabled={loading || Boolean(pendingRefund)}
                 onClick={() => sendPrompt(chip)}
-                className="cursor-pointer rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                className="cursor-pointer rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50"
               >
                 {chip}
               </button>
@@ -253,13 +390,17 @@ export function CustomerSupportPopup() {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              disabled={loading}
-              placeholder="Ask about orders, SKUs, or policies..."
-              className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+              disabled={loading || Boolean(pendingRefund)}
+              placeholder={
+                pendingRefund
+                  ? 'Confirm or cancel the refund above to continue...'
+                  : 'Ask about orders, SKUs, or policies...'
+              }
+              className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none disabled:bg-slate-100"
             />
             <button
               type="submit"
-              disabled={loading || !input.trim()}
+              disabled={loading || !input.trim() || Boolean(pendingRefund)}
               className="inline-flex cursor-pointer items-center justify-center rounded-lg bg-indigo-600 p-2 text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
