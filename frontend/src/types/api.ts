@@ -147,11 +147,37 @@ export interface PendingCustomerRefund {
   items: OrderLineItem[];
 }
 
+export interface CustomerCartAction {
+  action: 'add' | 'remove';
+  product?: StoreProductItem;
+  product_id?: number;
+  product_name?: string;
+  quantity?: number;
+}
+
+export interface CustomerProductAlert {
+  id: number;
+  product_id: number;
+  product_public_id: string;
+  product_name: string;
+  product_sku: string;
+  current_price: string;
+  current_stock: number;
+  alert_type: 'price_drop' | 'back_in_stock' | string;
+  target_price: string | null;
+  baseline_price: string;
+  is_active: boolean;
+  triggered_at: string | null;
+  created_at: string;
+}
+
 export interface CustomerChatResponse {
   status: string;
   response: string;
   actions_taken: string[];
   pending_refund?: PendingCustomerRefund | null;
+  recommended_products?: StoreProductItem[];
+  cart_actions?: CustomerCartAction[];
   telemetry?: AiTelemetry | null;
 }
 

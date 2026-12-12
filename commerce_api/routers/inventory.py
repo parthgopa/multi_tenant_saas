@@ -8,6 +8,7 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from alert_triggers import check_and_trigger_product_alerts
 from auth import get_current_vendor
 from database import get_db
 from models import Order, OrderItem, Product, PurchaseOrder, Supplier, Vendor
@@ -542,6 +543,7 @@ async def receive_purchase_order(
         )
 
     new_stock_note = ""
+    old_stock = None
     if po.product is not None:
         old_stock = po.product.stock_quantity
         po.product.stock_quantity = old_stock + int(po.quantity)
@@ -560,6 +562,8 @@ async def receive_purchase_order(
         message=f"Received +{po.quantity} units of {po.product_name} ({po.product_sku}).{new_stock_note}",
         event_type="po_received",
     )
+    if po.product is not None and old_stock is not None:
+        await check_and_trigger_product_alerts(db, po.product, old_stock=old_stock)
     return _serialize_po(po)
 
 

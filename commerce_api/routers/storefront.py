@@ -2,7 +2,7 @@ import uuid
 from collections import defaultdict
 from datetime import datetime
 from decimal import Decimal
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
@@ -27,6 +27,7 @@ from models import (
     Payment,
     Policy,
     Product,
+    ProductAlert,
     ProductReview,
     Vendor,
 )
@@ -278,6 +279,12 @@ async def list_storefront_products(
     vendor_id: Optional[int] = Query(default=None),
     category: Optional[str] = Query(default=None),
     q: Optional[str] = Query(default=None),
+    min_price: Optional[Decimal] = Query(default=None, ge=0),
+    max_price: Optional[Decimal] = Query(default=None, ge=0),
+    min_rating: Optional[float] = Query(default=None, ge=0, le=5),
+    in_stock_only: bool = Query(default=False),
+    sort_by: Optional[str] = Query(default=None),
+    limit: Optional[int] = Query(default=None, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
 ):
     stmt = (
@@ -289,15 +296,23 @@ async def list_storefront_products(
     if vendor_id is not None:
         stmt = stmt.where(Product.vendor_id == vendor_id)
     if category:
-        stmt = stmt.where(Product.category.ilike(category))
+        stmt = stmt.where(Product.category.ilike(f"%{category.strip()}%"))
+    if min_price is not None:
+        stmt = stmt.where(Product.price >= min_price)
+    if max_price is not None:
+        stmt = stmt.where(Product.price <= max_price)
+    if in_stock_only:
+        stmt = stmt.where(Product.stock_quantity > 0)
     if q:
-        like_q = f"%{q.strip()}%"
-        stmt = stmt.where(
-            Product.name.ilike(like_q)
-            | Product.description.ilike(like_q)
-            | Product.sku.ilike(like_q)
-            | Product.category.ilike(like_q)
-        )
+        terms = [t.strip() for t in q.strip().split() if t.strip()]
+        for term in terms[:5]:
+            like_q = f"%{term}%"
+            stmt = stmt.where(
+                Product.name.ilike(like_q)
+                | Product.description.ilike(like_q)
+                | Product.sku.ilike(like_q)
+                | Product.category.ilike(like_q)
+            )
 
     result = await db.execute(stmt)
     products = result.scalars().all()
@@ -319,7 +334,7 @@ async def list_storefront_products(
         for pid, avg_val, cnt in rating_rows
     }
 
-    return [
+    items = [
         StoreProductItem(
             id=p.id,
             public_id=p.public_id,
@@ -339,6 +354,23 @@ async def list_storefront_products(
         )
         for p in products
     ]
+
+    if min_rating is not None:
+        items = [i for i in items if i.avg_rating >= min_rating]
+
+    if sort_by == "price_asc":
+        items.sort(key=lambda i: Decimal(i.price))
+    elif sort_by == "price_desc":
+        items.sort(key=lambda i: Decimal(i.price), reverse=True)
+    elif sort_by == "rating_desc":
+        items.sort(key=lambda i: (i.avg_rating, i.review_count), reverse=True)
+    elif sort_by == "discount_desc":
+        items.sort(key=lambda i: i.discount_percent, reverse=True)
+
+    if limit is not None:
+        items = items[:limit]
+
+    return items
 
 
 @router.get("/products/{identifier}", response_model=StoreProductDetailResponse)
@@ -1069,3 +1101,143 @@ async def vendor_notifications_ws(websocket: WebSocket, token: str = Query(...))
         notification_hub.disconnect(channel, websocket)
     except Exception:
         notification_hub.disconnect(channel, websocket)
+
+
+# --- Customer Stock & Price-Drop Alerts ---
+
+
+class ProductAlertCreateRequest(BaseModel):
+    product_id: int = Field(..., ge=1)
+    alert_type: Literal["price_drop", "back_in_stock"] = Field(...)
+    target_price: Optional[Decimal] = Field(default=None, gt=0)
+
+
+class ProductAlertItem(BaseModel):
+    id: int
+    product_id: int
+    product_public_id: str
+    product_name: str
+    product_sku: str
+    current_price: Decimal
+    current_stock: int
+    alert_type: str
+    target_price: Optional[Decimal] = None
+    baseline_price: Decimal
+    is_active: bool
+    triggered_at: Optional[datetime] = None
+    created_at: datetime
+
+
+def _serialize_alert(a: ProductAlert) -> ProductAlertItem:
+    return ProductAlertItem(
+        id=a.id,
+        product_id=a.product_id,
+        product_public_id=a.product.public_id if a.product else "",
+        product_name=a.product.name if a.product else "Product",
+        product_sku=a.product.sku if a.product else "",
+        current_price=a.product.price if a.product else a.baseline_price,
+        current_stock=a.product.stock_quantity if a.product else 0,
+        alert_type=a.alert_type,
+        target_price=a.target_price,
+        baseline_price=a.baseline_price,
+        is_active=a.is_active,
+        triggered_at=a.triggered_at,
+        created_at=a.created_at,
+    )
+
+
+@router.get("/alerts", response_model=List[ProductAlertItem])
+async def list_customer_alerts(
+    customer: Customer = Depends(get_current_customer),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(ProductAlert)
+        .options(selectinload(ProductAlert.product))
+        .where(ProductAlert.customer_email == customer.email.lower())
+        .order_by(desc(ProductAlert.is_active), desc(ProductAlert.created_at))
+    )
+    return [_serialize_alert(a) for a in res.scalars().all()]
+
+
+@router.post("/alerts", response_model=ProductAlertItem, status_code=status.HTTP_201_CREATED)
+async def create_customer_alert(
+    payload: ProductAlertCreateRequest,
+    customer: Customer = Depends(get_current_customer),
+    db: AsyncSession = Depends(get_db),
+):
+    prod = (
+        await db.execute(
+            select(Product).where(Product.id == payload.product_id, Product.is_active.is_(True))
+        )
+    ).scalar_one_or_none()
+    if prod is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+
+    if payload.alert_type == "back_in_stock" and prod.stock_quantity > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{prod.name} is currently in stock ({prod.stock_quantity} units available) — no restock alert needed!",
+        )
+
+    email = customer.email.lower()
+    existing = (
+        await db.execute(
+            select(ProductAlert)
+            .options(selectinload(ProductAlert.product))
+            .where(
+                ProductAlert.customer_email == email,
+                ProductAlert.product_id == prod.id,
+                ProductAlert.alert_type == payload.alert_type,
+                ProductAlert.is_active.is_(True),
+            )
+        )
+    ).scalar_one_or_none()
+
+    if existing is not None:
+        existing.target_price = payload.target_price if payload.alert_type == "price_drop" else None
+        existing.baseline_price = prod.price
+        await db.commit()
+        await db.refresh(existing)
+        return _serialize_alert(existing)
+
+    alert = ProductAlert(
+        customer_email=email,
+        product_id=prod.id,
+        alert_type=payload.alert_type,
+        target_price=payload.target_price if payload.alert_type == "price_drop" else None,
+        baseline_price=prod.price,
+        is_active=True,
+    )
+    db.add(alert)
+    await db.commit()
+
+    loaded = (
+        await db.execute(
+            select(ProductAlert)
+            .options(selectinload(ProductAlert.product))
+            .where(ProductAlert.id == alert.id)
+        )
+    ).scalar_one()
+    return _serialize_alert(loaded)
+
+
+@router.delete("/alerts/{alert_id}")
+async def delete_customer_alert(
+    alert_id: int,
+    customer: Customer = Depends(get_current_customer),
+    db: AsyncSession = Depends(get_db),
+):
+    alert = (
+        await db.execute(
+            select(ProductAlert).where(
+                ProductAlert.id == alert_id,
+                ProductAlert.customer_email == customer.email.lower(),
+            )
+        )
+    ).scalar_one_or_none()
+    if alert is None:
+        raise HTTPException(status_code=404, detail="Alert not found.")
+    await db.delete(alert)
+    await db.commit()
+    return {"deleted": True, "alert_id": alert_id}

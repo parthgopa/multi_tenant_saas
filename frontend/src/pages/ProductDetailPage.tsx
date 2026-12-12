@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
+  Bell,
+  BellRing,
   Bot,
   Check,
   CheckCircle2,
@@ -11,26 +13,40 @@ import {
   ShoppingCart,
   Star,
   Store,
+  TrendingDown,
   Truck,
   Zap,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
-import { ApiError, fetchStoreProductDetail } from '../lib/api';
+import {
+  ApiError,
+  createCustomerAlert,
+  deleteCustomerAlert,
+  fetchCustomerAlerts,
+  fetchStoreProductDetail,
+} from '../lib/api';
 import { formatINR, resolveImageUrl } from '../lib/format';
-import type { StoreProductDetail } from '../types/api';
+import type { CustomerProductAlert, StoreProductDetail } from '../types/api';
 import { ProductReviewsSection } from '../components/ProductReviewsSection';
 
 export function ProductDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { addItem, openCart } = useCart();
-  const { role } = useAuth();
+  const { role, customerToken } = useAuth();
 
   const [product, setProduct] = useState<StoreProductDetail | null>(null);
   const [qty, setQty] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState(false);
+
+  // Price-drop & back-in-stock live alert state
+  const [priceAlert, setPriceAlert] = useState<CustomerProductAlert | null>(null);
+  const [stockAlert, setStockAlert] = useState<CustomerProductAlert | null>(null);
+  const [targetPriceInput, setTargetPriceInput] = useState('');
+  const [showTargetBox, setShowTargetBox] = useState(false);
+  const [alertBusy, setAlertBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -60,6 +76,93 @@ export function ProductDetailPage() {
       active = false;
     };
   }, [id]);
+
+  // Load existing active product alerts for signed-in shopper
+  useEffect(() => {
+    if (!customerToken || !product?.id || role !== 'customer') return;
+    let active = true;
+    fetchCustomerAlerts(customerToken)
+      .then((list) => {
+        if (!active) return;
+        setPriceAlert(
+          list.find(
+            (a) =>
+              a.product_id === product.id &&
+              a.alert_type === 'price_drop' &&
+              a.is_active
+          ) || null
+        );
+        setStockAlert(
+          list.find(
+            (a) =>
+              a.product_id === product.id &&
+              a.alert_type === 'back_in_stock' &&
+              a.is_active
+          ) || null
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [customerToken, product?.id, role]);
+
+  const handleToggleStockAlert = async () => {
+    if (!customerToken || !product || alertBusy) return;
+    setAlertBusy(true);
+    try {
+      if (stockAlert) {
+        await deleteCustomerAlert(customerToken, stockAlert.id);
+        setStockAlert(null);
+      } else {
+        const created = await createCustomerAlert(customerToken, {
+          product_id: product.id,
+          alert_type: 'back_in_stock',
+        });
+        setStockAlert(created);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setAlertBusy(false);
+    }
+  };
+
+  const handleSavePriceAlert = async () => {
+    if (!customerToken || !product || alertBusy) return;
+    setAlertBusy(true);
+    try {
+      const parsedTarget = Number(targetPriceInput);
+      const created = await createCustomerAlert(customerToken, {
+        product_id: product.id,
+        alert_type: 'price_drop',
+        target_price:
+          targetPriceInput.trim() && !Number.isNaN(parsedTarget) && parsedTarget > 0
+            ? parsedTarget
+            : undefined,
+      });
+      setPriceAlert(created);
+      setShowTargetBox(false);
+      setTargetPriceInput('');
+    } catch {
+      // ignore
+    } finally {
+      setAlertBusy(false);
+    }
+  };
+
+  const handleRemovePriceAlert = async () => {
+    if (!customerToken || !priceAlert || alertBusy) return;
+    setAlertBusy(true);
+    try {
+      await deleteCustomerAlert(customerToken, priceAlert.id);
+      setPriceAlert(null);
+    } catch {
+      // ignore
+    } finally {
+      setAlertBusy(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -339,14 +442,102 @@ export function ProductDetailPage() {
               )}
 
               {role === 'customer' && (
-                <button
-                  type="button"
-                  onClick={handleAskAi}
-                  className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
-                >
-                  <Bot className="h-4 w-4" />
-                  <span>Ask AI Support About Return Policy &amp; Warranty</span>
-                </button>
+                <div className="space-y-2">
+                  {/* Out-of-stock Back-in-Stock Alert */}
+                  {outOfStock && (
+                    <button
+                      type="button"
+                      disabled={alertBusy}
+                      onClick={() => void handleToggleStockAlert()}
+                      className={`inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition disabled:opacity-50 ${
+                        stockAlert
+                          ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                          : 'bg-indigo-600 text-white hover:bg-indigo-700'
+                      }`}
+                    >
+                      {stockAlert ? (
+                        <>
+                          <BellRing className="h-4 w-4" />
+                          <span>
+                            Back-in-Stock Alert Active (Click to cancel)
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Bell className="h-4 w-4" />
+                          <span>Notify Me When Back in Stock</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  {/* Price Drop Alert Control */}
+                  {priceAlert ? (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">
+                      <span className="inline-flex items-center gap-1.5 font-semibold">
+                        <TrendingDown className="h-3.5 w-3.5 text-emerald-600" />
+                        <span>
+                          Price Drop Alert Active
+                          {priceAlert.target_price
+                            ? ` (target ≤ ${formatINR(priceAlert.target_price)})`
+                            : ' (any drop)'}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={alertBusy}
+                        onClick={() => void handleRemovePriceAlert()}
+                        className="cursor-pointer font-bold text-emerald-700 hover:underline"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ) : showTargetBox ? (
+                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                      <input
+                        type="number"
+                        min={1}
+                        value={targetPriceInput}
+                        onChange={(e) => setTargetPriceInput(e.target.value)}
+                        placeholder={`Target ₹ (optional, current ${priceNum})`}
+                        className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={alertBusy}
+                        onClick={() => void handleSavePriceAlert()}
+                        className="cursor-pointer rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        Set Alert
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowTargetBox(false)}
+                        className="cursor-pointer px-1.5 py-1 text-xs text-slate-500 hover:text-slate-800"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowTargetBox(true)}
+                      className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-700"
+                    >
+                      <TrendingDown className="h-3.5 w-3.5 text-emerald-600" />
+                      <span>Track Price Drop (Live Alert)</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleAskAi}
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
+                  >
+                    <Bot className="h-4 w-4" />
+                    <span>Ask AI Concierge About This Product</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -358,9 +549,12 @@ export function ProductDetailPage() {
         productName={product.name}
         vendorName={product.vendor_name}
         onRatingUpdated={(avg, total) =>
-          setProduct((prev) =>
-            prev ? { ...prev, avg_rating: avg, review_count: total } : prev
-          )
+          setProduct((prev) => {
+            if (!prev || (prev.avg_rating === avg && prev.review_count === total)) {
+              return prev;
+            }
+            return { ...prev, avg_rating: avg, review_count: total };
+          })
         }
       />
     </div>

@@ -7,6 +7,7 @@ import type {
   CustomerAuthResponse,
   CustomerChatResponse,
   CustomerOrderItem,
+  CustomerProductAlert,
   CustomerProfile,
   InventoryHealthSummary,
   McpKeyInfo,
@@ -342,12 +343,60 @@ export function getVendorNotificationsWsUrl(vendorToken: string): string {
 export async function sendCustomerSupportMessage(
   customerToken: string,
   message: string,
-  history: Array<{ role: string; content: string }>
+  history: Array<{ role: string; content: string }>,
+  options?: {
+    cartItems?: Array<{
+      product_id: number;
+      name: string;
+      sku: string;
+      price: number;
+      quantity: number;
+    }>;
+    language?: string;
+  }
 ): Promise<CustomerChatResponse> {
   return apiRequest<CustomerChatResponse>(`${AGENT_API_URL}/api/chat/customer`, {
     method: 'POST',
     headers: authHeaders(customerToken),
-    body: JSON.stringify({ message, history }),
+    body: JSON.stringify({
+      message,
+      history,
+      cart_items: options?.cartItems || [],
+      language: options?.language || 'auto',
+    }),
+  });
+}
+
+export async function fetchCustomerAlerts(
+  customerToken: string
+): Promise<CustomerProductAlert[]> {
+  return apiRequest<CustomerProductAlert[]>(`${COMMERCE_API_URL}/api/store/alerts`, {
+    headers: authHeaders(customerToken),
+  });
+}
+
+export async function createCustomerAlert(
+  customerToken: string,
+  payload: {
+    product_id: number;
+    alert_type: 'price_drop' | 'back_in_stock';
+    target_price?: number;
+  }
+): Promise<CustomerProductAlert> {
+  return apiRequest<CustomerProductAlert>(`${COMMERCE_API_URL}/api/store/alerts`, {
+    method: 'POST',
+    headers: authHeaders(customerToken),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteCustomerAlert(
+  customerToken: string,
+  alertId: number
+): Promise<{ deleted: boolean; alert_id: number }> {
+  return apiRequest(`${COMMERCE_API_URL}/api/store/alerts/${alertId}`, {
+    method: 'DELETE',
+    headers: authHeaders(customerToken),
   });
 }
 

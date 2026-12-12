@@ -72,7 +72,7 @@ export function StorefrontPage() {
   };
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+    <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
       {/* Amazon-Style Search & Category Filter Bar */}
       <section id="catalog" className="space-y-3">
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -137,7 +137,7 @@ export function StorefrontPage() {
             </p>
           </div>
         ) : (
-          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
             {filteredProducts.map((product) => {
               const outOfStock = product.stock_quantity <= 0;
               const lowStock =
@@ -187,7 +187,7 @@ export function StorefrontPage() {
                   </a>
 
                   {/* Product Card Body */}
-                  <div className="flex flex-1 flex-col justify-between p-4">
+                  <div className="flex flex-1 flex-col justify-between p-3.5">
                     <div>
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="font-semibold text-indigo-600">

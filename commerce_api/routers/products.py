@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from alert_triggers import check_and_trigger_product_alerts
 from auth import get_current_vendor
 from database import get_db
 from models import Product, Vendor
@@ -138,6 +139,9 @@ async def update_product(
             detail=f"Product {id} not found for this vendor.",
         )
 
+    old_price = product.price
+    old_stock = product.stock_quantity
+
     if payload.name is not None:
         product.name = payload.name.strip()
     if payload.description is not None:
@@ -182,6 +186,9 @@ async def update_product(
             message=f"Only {product.stock_quantity} unit(s) left in stock ({product.sku}).",
             event_type="low_stock",
         )
+    await check_and_trigger_product_alerts(
+        db, product, old_price=old_price, old_stock=old_stock
+    )
     return product
 
 
@@ -211,6 +218,7 @@ async def update_product_stock(
             detail=f"Product {id} not found for this vendor.",
         )
 
+    old_stock = product.stock_quantity
     product.stock_quantity = payload.stock_quantity
     await db.commit()
     await db.refresh(product)
@@ -232,6 +240,7 @@ async def update_product_stock(
             message=f"Only {product.stock_quantity} unit(s) left in stock ({product.sku}).",
             event_type="low_stock",
         )
+    await check_and_trigger_product_alerts(db, product, old_stock=old_stock)
     return product
 
 

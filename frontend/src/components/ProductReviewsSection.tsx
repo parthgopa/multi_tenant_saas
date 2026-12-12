@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
@@ -52,6 +52,9 @@ export function ProductReviewsSection({
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
 
+  const onRatingUpdatedRef = useRef(onRatingUpdated);
+  onRatingUpdatedRef.current = onRatingUpdated;
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -61,13 +64,13 @@ export function ProductReviewsSection({
         limit: 100,
       });
       setBundle(data);
-      onRatingUpdated?.(data.avg_rating, data.total_reviews);
+      onRatingUpdatedRef.current?.(data.avg_rating, data.total_reviews);
     } catch {
       // non-fatal
     } finally {
       setLoading(false);
     }
-  }, [productPublicId, selectedStar, selectedSentiment, onRatingUpdated]);
+  }, [productPublicId, selectedStar, selectedSentiment]);
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);

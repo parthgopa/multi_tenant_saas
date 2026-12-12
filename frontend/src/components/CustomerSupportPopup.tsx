@@ -2,25 +2,40 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useLocation } from 'react-router-dom';
 import {
   AlertTriangle,
+  Bell,
+  BellRing,
   Bot,
   Check,
+  ExternalLink,
+  Globe,
+  Image as ImageIcon,
   Loader2,
   Maximize2,
   MessageCircle,
   Minimize2,
   RotateCcw,
   Send,
+  ShoppingCart,
+  Sparkles,
+  Star,
   User,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useCart } from '../context/CartContext';
 import {
   ApiError,
   confirmCustomerRefund,
+  createCustomerAlert,
   sendCustomerSupportMessage,
 } from '../lib/api';
-import { formatINR } from '../lib/format';
-import type { AiTelemetry, PendingCustomerRefund } from '../types/api';
+import { formatINR, resolveImageUrl } from '../lib/format';
+import type {
+  AiTelemetry,
+  CustomerCartAction,
+  PendingCustomerRefund,
+  StoreProductItem,
+} from '../types/api';
 import { AiTraceBadge } from './AiTraceBadge';
 import { MarkdownMessage } from './MarkdownMessage';
 
@@ -28,21 +43,60 @@ interface ChatMsg {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  recommendedProducts?: StoreProductItem[];
+  cartActions?: CustomerCartAction[];
   telemetry?: AiTelemetry | null;
 }
 
+const LANGUAGE_OPTIONS = [
+  { code: 'auto', label: 'Auto' },
+  { code: 'en', label: 'EN' },
+  { code: 'hi', label: 'हिंदी' },
+  { code: 'hinglish', label: 'Hinglish' },
+  { code: 'gu', label: 'ગુજરાતી' },
+  { code: 'mr', label: 'मराठी' },
+] as const;
+
+const QUICK_CHIPS: Array<{ label: string; prompt: string }> = [
+  {
+    label: '🔍 Picks under ₹2,500',
+    prompt: 'Find the best rated kitchen products under ₹2,500',
+  },
+  {
+    label: '⚖️ Compare products',
+    prompt: 'Compare the Digital Air Fryer Pro and Cast Iron Skillet',
+  },
+  {
+    label: '🛒 Add French Press',
+    prompt: 'Add 1 Double-Wall French Press to my cart',
+  },
+  {
+    label: '🔔 Price-drop alert',
+    prompt: 'Notify me if the Cast Iron Skillet drops in price',
+  },
+  {
+    label: '📦 Track my orders',
+    prompt: 'Track my orders',
+  },
+];
+
 export function CustomerSupportPopup() {
   const { customer, customerToken } = useAuth();
+  const { items: cartItems, subtotal: cartSubtotal, addItem, removeItem, openCart } =
+    useCart();
   const location = useLocation();
 
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [language, setLanguage] = useState<string>('auto');
+  const [addedCardId, setAddedCardId] = useState<number | null>(null);
+  const [alertedCardIds, setAlertedCardIds] = useState<Record<number, boolean>>({});
   const [messages, setMessages] = useState<ChatMsg[]>([
     {
       id: 'welcome',
       role: 'assistant',
       content:
-        'Hi! Ask me about store return policies, product warranties, live order tracking, or full-order refunds in ₹.',
+        'Hi! I\'m your **Ether Shopping Concierge**. Ask me in **English, Hindi, Hinglish, Gujarati, or Marathi** to:\n\n- 🔍 **Discover & compare** products by budget or ratings\n- 🛒 **Add or remove** items straight from your cart\n- 🔔 Set live **price-drop** or **back-in-stock** alerts\n- 📦 **Track orders**, check reviews & policies, or request refunds',
     },
   ]);
   const [pendingRefund, setPendingRefund] =
@@ -53,6 +107,8 @@ export function CustomerSupportPopup() {
   const endRef = useRef<HTMLDivElement | null>(null);
   const messagesRef = useRef<ChatMsg[]>(messages);
   messagesRef.current = messages;
+  const cartRef = useRef(cartItems);
+  cartRef.current = cartItems;
 
   useEffect(() => {
     if (open) endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -75,23 +131,50 @@ export function CustomerSupportPopup() {
       setLoading(true);
 
       try {
+        const cartSnapshot = cartRef.current.map((c) => ({
+          product_id: c.product.id,
+          name: c.product.name,
+          sku: c.product.sku,
+          price: Number(c.product.price),
+          quantity: c.quantity,
+        }));
+
         const res = await sendCustomerSupportMessage(
           customerToken,
           text,
           nextList
             .filter((m) => m.id !== 'welcome')
             .slice(0, -1)
-            .map((m) => ({ role: m.role, content: m.content }))
+            .map((m) => ({ role: m.role, content: m.content })),
+          {
+            cartItems: cartSnapshot,
+            language,
+          }
         );
+
+        // Execute live conversational cart actions against CartContext
+        if (res.cart_actions && res.cart_actions.length > 0) {
+          for (const act of res.cart_actions) {
+            if (act.action === 'add' && act.product) {
+              addItem(act.product, act.quantity || 1);
+            } else if (act.action === 'remove' && act.product_id) {
+              removeItem(act.product_id);
+            }
+          }
+        }
+
         setMessages((prev) => [
           ...prev,
           {
             id: `a-${Date.now()}`,
             role: 'assistant',
             content: res.response,
+            recommendedProducts: res.recommended_products || [],
+            cartActions: res.cart_actions || [],
             telemetry: res.telemetry,
           },
         ]);
+
         if (res.status === 'awaiting_confirmation' && res.pending_refund) {
           setPendingRefund(res.pending_refund);
         }
@@ -107,14 +190,14 @@ export function CustomerSupportPopup() {
             content:
               err instanceof ApiError
                 ? err.message
-                : 'Support assistant is temporarily unavailable.',
+                : 'Shopping assistant is temporarily unavailable.',
           },
         ]);
       } finally {
         setLoading(false);
       }
     },
-    [customerToken, input, loading, pendingRefund]
+    [customerToken, input, loading, pendingRefund, language, addItem, removeItem]
   );
 
   const handleRefundDecision = async (confirmed: boolean) => {
@@ -157,6 +240,28 @@ export function CustomerSupportPopup() {
     }
   };
 
+  const handleQuickAddCard = (p: StoreProductItem) => {
+    addItem(p, 1);
+    setAddedCardId(p.id);
+    setTimeout(() => {
+      setAddedCardId((curr) => (curr === p.id ? null : curr));
+    }, 1500);
+  };
+
+  const handleQuickAlertCard = async (p: StoreProductItem) => {
+    if (!customerToken) return;
+    const alertType = p.stock_quantity <= 0 ? 'back_in_stock' : 'price_drop';
+    try {
+      await createCustomerAlert(customerToken, {
+        product_id: p.id,
+        alert_type: alertType,
+      });
+      setAlertedCardIds((prev) => ({ ...prev, [p.id]: true }));
+    } catch {
+      // silent
+    }
+  };
+
   // Listen for "Ask AI Support" triggers from Product Detail & My Orders pages
   useEffect(() => {
     const handler = (e: Event) => {
@@ -179,38 +284,57 @@ export function CustomerSupportPopup() {
     void sendPrompt();
   };
 
-  const quickChips = [
-    'Track my orders',
-    'HomeCraft Kitchen return policy',
-    'Warranty on HK-APP-002 Air Fryer',
-  ];
-
   return (
     <div className="fixed right-5 bottom-5 z-40">
       {open ? (
         <div
           className={`flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl transition-all duration-200 ${
             expanded
-              ? 'h-[80vh] w-[92vw] sm:w-[640px] md:w-[740px]'
-              : 'h-[500px] w-[360px] sm:w-[400px]'
+              ? 'h-[82vh] w-[94vw] sm:w-[660px] md:w-[760px]'
+              : 'h-[540px] w-[370px] sm:w-[420px]'
           }`}
         >
           {/* Header */}
-          <div className="flex items-center justify-between bg-indigo-600 px-4 py-3 text-white">
-            <div className="flex items-center gap-2">
-              <div className="flex h-7 w-7 items-center justify-center rounded-full bg-white/15">
-                <Bot className="h-4 w-4" />
+          <div className="flex items-center justify-between gap-2 bg-indigo-600 px-3.5 py-3 text-white">
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/15">
+                <Sparkles className="h-4 w-4" />
               </div>
-              <div>
-                <p className="text-xs font-bold leading-tight">
-                  Ether AI Support
+              <div className="min-w-0">
+                <p className="truncate text-xs font-bold leading-tight">
+                  Ether Shopping Concierge
                 </p>
-                <p className="text-[10px] text-indigo-100">
-                  Order tracking • Policies • Refunds
+                <p className="truncate text-[10px] text-indigo-100">
+                  Discover • Cart • Alerts • Orders
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-1">
+
+            <div className="flex shrink-0 items-center gap-1">
+              {/* Multi-Language Switcher */}
+              <div
+                title="Choose reply language"
+                className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-1.5 py-1 text-[10px] font-semibold text-white"
+              >
+                <Globe className="h-3 w-3 shrink-0 text-indigo-100" />
+                <select
+                  aria-label="Chat language"
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                  className="cursor-pointer bg-transparent text-[10px] font-bold text-white focus:outline-none"
+                >
+                  {LANGUAGE_OPTIONS.map((opt) => (
+                    <option
+                      key={opt.code}
+                      value={opt.code}
+                      className="text-slate-900"
+                    >
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setExpanded((v) => !v)}
@@ -240,7 +364,7 @@ export function CustomerSupportPopup() {
           </div>
 
           {/* Messages */}
-          <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50/50 p-3.5">
+          <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50/60 p-3.5">
             {messages.map((m) => (
               <div
                 key={m.id}
@@ -253,22 +377,186 @@ export function CustomerSupportPopup() {
                     <Bot className="h-3.5 w-3.5" />
                   </div>
                 )}
+
                 <div
-                  className={`max-w-[84%] rounded-xl px-3 py-2 text-xs leading-relaxed ${
-                    m.role === 'user'
-                      ? 'whitespace-pre-wrap bg-indigo-600 text-white'
-                      : 'border border-slate-200 bg-white text-slate-800'
+                  className={`max-w-[86%] space-y-2 ${
+                    m.role === 'user' ? '' : 'min-w-0 flex-1'
                   }`}
                 >
-                  {m.role === 'user' ? (
-                    <div>{m.content}</div>
-                  ) : (
-                    <MarkdownMessage content={m.content} compact />
-                  )}
-                  {m.role === 'assistant' && m.telemetry && (
-                    <AiTraceBadge telemetry={m.telemetry} compact />
-                  )}
+                  <div
+                    className={`rounded-xl px-3 py-2 text-xs leading-relaxed ${
+                      m.role === 'user'
+                        ? 'whitespace-pre-wrap bg-indigo-600 text-white'
+                        : 'border border-slate-200 bg-white text-slate-800'
+                    }`}
+                  >
+                    {m.role === 'user' ? (
+                      <div>{m.content}</div>
+                    ) : (
+                      <MarkdownMessage content={m.content} compact />
+                    )}
+                    {m.role === 'assistant' && m.telemetry && (
+                      <AiTraceBadge telemetry={m.telemetry} compact />
+                    )}
+                  </div>
+
+                  {/* Interactive Product Discovery Cards inside Chat */}
+                  {m.role === 'assistant' &&
+                    m.recommendedProducts &&
+                    m.recommendedProducts.length > 0 && (
+                      <div
+                        className={`grid gap-2 ${
+                          expanded ? 'sm:grid-cols-2' : 'grid-cols-1'
+                        }`}
+                      >
+                        {m.recommendedProducts.slice(0, 4).map((prod) => {
+                          const thumb = resolveImageUrl(prod.image_url);
+                          const outOfStock = prod.stock_quantity <= 0;
+                          const justAdded = addedCardId === prod.id;
+                          const alerted = Boolean(alertedCardIds[prod.id]);
+                          return (
+                            <div
+                              key={`${m.id}-p-${prod.id}`}
+                              className="flex gap-2.5 rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs"
+                            >
+                              <a
+                                href={`/product/${prod.public_id}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-slate-100 bg-slate-50"
+                              >
+                                {thumb ? (
+                                  <img
+                                    src={thumb}
+                                    alt={prod.name}
+                                    className="h-full w-full object-cover"
+                                  />
+                                ) : (
+                                  <div className="flex h-full items-center justify-center text-slate-300">
+                                    <ImageIcon className="h-4 w-4" />
+                                  </div>
+                                )}
+                              </a>
+
+                              <div className="min-w-0 flex-1">
+                                <a
+                                  href={`/product/${prod.public_id}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="line-clamp-1 text-[11px] font-bold text-slate-900 hover:text-indigo-700"
+                                >
+                                  {prod.name}
+                                </a>
+
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                  <span className="font-mono font-extrabold text-slate-900">
+                                    {formatINR(prod.price)}
+                                  </span>
+                                  {prod.discount_percent > 0 && (
+                                    <span className="rounded bg-rose-50 px-1 py-0.2 font-bold text-rose-600">
+                                      -{prod.discount_percent}%
+                                    </span>
+                                  )}
+                                  {prod.review_count && prod.review_count > 0 ? (
+                                    <span className="inline-flex items-center gap-0.5 font-semibold text-amber-600">
+                                      <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400" />
+                                      {(prod.avg_rating ?? 0).toFixed(1)}
+                                    </span>
+                                  ) : null}
+                                </div>
+
+                                <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                  {!outOfStock ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleQuickAddCard(prod)}
+                                      className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold transition ${
+                                        justAdded
+                                          ? 'bg-emerald-600 text-white'
+                                          : 'bg-amber-400 text-slate-950 hover:bg-amber-500'
+                                      }`}
+                                    >
+                                      {justAdded ? (
+                                        <>
+                                          <Check className="h-2.5 w-2.5" />
+                                          <span>Added</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <ShoppingCart className="h-2.5 w-2.5" />
+                                          <span>+ Add</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  ) : (
+                                    <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-600">
+                                      Out of stock
+                                    </span>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleQuickAlertCard(prod)}
+                                    className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                                      alerted
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-indigo-300 hover:text-indigo-700'
+                                    }`}
+                                  >
+                                    {alerted ? (
+                                      <>
+                                        <BellRing className="h-2.5 w-2.5" />
+                                        <span>Alert Set</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Bell className="h-2.5 w-2.5" />
+                                        <span>
+                                          {outOfStock ? 'Notify Me' : 'Price Alert'}
+                                        </span>
+                                      </>
+                                    )}
+                                  </button>
+
+                                  <a
+                                    href={`/product/${prod.public_id}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:border-indigo-300 hover:text-indigo-700"
+                                  >
+                                    <span>View</span>
+                                    <ExternalLink className="h-2.5 w-2.5" />
+                                  </a>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                  {/* Conversational Cart Confirmation Strip */}
+                  {m.role === 'assistant' &&
+                    m.cartActions &&
+                    m.cartActions.length > 0 && (
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 font-bold text-emerald-800">
+                          <ShoppingCart className="h-3.5 w-3.5" />
+                          <span>
+                            Cart updated • Subtotal {formatINR(cartSubtotal)}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={openCart}
+                          className="shrink-0 cursor-pointer rounded-lg bg-emerald-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-emerald-700"
+                        >
+                          Open Cart →
+                        </button>
+                      </div>
+                    )}
                 </div>
+
                 {m.role === 'user' && (
                   <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-200 text-slate-700">
                     <User className="h-3.5 w-3.5" />
@@ -363,23 +651,23 @@ export function CustomerSupportPopup() {
             {loading && (
               <div className="flex items-center gap-1.5 text-xs text-slate-500">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
-                <span>Checking your account...</span>
+                <span>Searching catalog &amp; account...</span>
               </div>
             )}
             <div ref={endRef} />
           </div>
 
-          {/* Quick Chips */}
+          {/* Capability Quick-Start Chips */}
           <div className="flex flex-wrap gap-1.5 border-t border-slate-100 bg-white px-3 pt-2">
-            {quickChips.map((chip) => (
+            {QUICK_CHIPS.map((chip) => (
               <button
-                key={chip}
+                key={chip.label}
                 type="button"
                 disabled={loading || Boolean(pendingRefund)}
-                onClick={() => sendPrompt(chip)}
-                className="cursor-pointer rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50"
+                onClick={() => sendPrompt(chip.prompt)}
+                className="cursor-pointer rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50"
               >
-                {chip}
+                {chip.label}
               </button>
             ))}
           </div>
@@ -394,7 +682,7 @@ export function CustomerSupportPopup() {
               placeholder={
                 pendingRefund
                   ? 'Confirm or cancel the refund above to continue...'
-                  : 'Ask about orders, SKUs, or policies...'
+                  : 'Ask in English, Hindi, Hinglish... (e.g. "Picks under ₹2500")'
               }
               className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none disabled:bg-slate-100"
             />
@@ -414,7 +702,7 @@ export function CustomerSupportPopup() {
           className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-indigo-600 px-4 py-3 text-xs font-bold text-white shadow-lg transition hover:bg-indigo-700"
         >
           <MessageCircle className="h-4 w-4" />
-          <span>AI Support Assistant</span>
+          <span>AI Shopping Concierge</span>
         </button>
       )}
     </div>

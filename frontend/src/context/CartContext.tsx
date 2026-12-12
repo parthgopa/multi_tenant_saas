@@ -18,7 +18,7 @@ interface CartContextValue {
   subtotal: number;
   openCart: () => void;
   closeCart: () => void;
-  addItem: (product: StoreProductItem) => void;
+  addItem: (product: StoreProductItem, quantity?: number) => void;
   updateQty: (productId: number, quantity: number) => void;
   removeItem: (productId: number) => void;
   clearCart: () => void;
@@ -41,17 +41,21 @@ export function CartProvider({ children }: { children: ReactNode }) {
     localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(items));
   }, [items]);
 
-  const addItem = useCallback((product: StoreProductItem) => {
+  const addItem = useCallback((product: StoreProductItem, quantity = 1) => {
     if (product.stock_quantity <= 0) return;
+    const qtyToAdd = Math.max(1, quantity);
     setItems((prev) => {
       const existing = prev.find((i) => i.product.id === product.id);
       if (existing) {
-        const nextQty = Math.min(existing.quantity + 1, product.stock_quantity);
+        const nextQty = Math.min(existing.quantity + qtyToAdd, product.stock_quantity);
         return prev.map((i) =>
           i.product.id === product.id ? { ...i, product, quantity: nextQty } : i
         );
       }
-      return [...prev, { product, quantity: 1 }];
+      return [
+        ...prev,
+        { product, quantity: Math.min(qtyToAdd, product.stock_quantity) },
+      ];
     });
   }, []);
 
