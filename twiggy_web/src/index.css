@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+/* Approved Stitch Design Tokens — Twiggy Genie Food Concierge (Project 13837004493483298187) */
+@theme {
+  --color-surface: #FAF7F2;
+  --color-surface-elevated: #FFFFFF;
+  --color-surface-oat: #F3EDE3;
+  --color-surface-tint: #FFEDE8;
+  --color-border-subtle: #EAE3D9;
+  --color-border-strong: #D8CFC2;
+  --color-on-surface: #1A1614;
+  --color-on-surface-muted: #6B625B;
+  --color-primary: #D94E1F;
+  --color-primary-hover: #B83D14;
+  --color-on-primary: #FFFFFF;
+  --color-success: #157A4B;
+  --color-on-success: #FFFFFF;
+  --color-success-container: #EAF5EF;
+  --color-on-success-container: #0E5835;
+  --color-warning: #C88A1E;
+  --color-on-warning: #1A1614;
+  --color-warning-container: #FDF6E7;
+  --color-on-warning-container: #7A520B;
+  --color-error: #C92A2A;
+  --color-on-error: #FFFFFF;
+  --color-error-container: #FDECEC;
+  --color-on-error-container: #8B1A1A;
+
+  --font-display: "Fraunces", Georgia, serif;
+  --font-headline: "Fraunces", Georgia, serif;
+  --font-title: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-body: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-label: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --radius-sm: 6px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+
+  --shadow-card: 0 1px 2px rgba(26, 22, 20, 0.04), 0 6px 20px rgba(26, 22, 20, 0.03);
+  --shadow-float: 0 8px 30px rgba(26, 22, 20, 0.12), 0 2px 6px rgba(26, 22, 20, 0.06);
+  --shadow-drawer: -12px 0 40px rgba(26, 22, 20, 0.12);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--color-surface);
+    color: var(--color-on-surface);
+    font-family: var(--font-body);
+    min-height: 100%;
+  }
+
+  button,
+  a,
+  select {
+    cursor: pointer;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.scrollbar-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background-color: #D8CFC2;
+  border-radius: 9999px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb:hover {
+  background-color: #B8AEA0;
+}
+
+@keyframes tg-slide-in-right {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes tg-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-drawer-in {
+  animation: tg-slide-in-right 220ms cubic-bezier(0.2, 0, 0, 1) forwards;
+}
+
+.animate-fade-up {
+  animation: tg-fade-up 200ms cubic-bezier(0.2, 0, 0, 1) forwards;
+}

@@ -1,11 +1,14 @@
 services:
-  commerce_api:
+  twiggy_api:
     build:
-      context: ./commerce_api
+      context: .
+      dockerfile: twiggy_api/Dockerfile
     restart: unless-stopped
     environment:
       DATABASE_URL: ${DATABASE_URL}
       JWT_SECRET: ${JWT_SECRET}
+      SIMULATOR_STEP_SECONDS: ${SIMULATOR_STEP_SECONDS:-8}
+      GOOGLE_MAPS_API_KEY: ${GOOGLE_MAPS_API_KEY:-}
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://127.0.0.1:8010/health"]
       interval: 10s
@@ -13,36 +16,41 @@ services:
       retries: 5
       start_period: 15s
 
-  mcp_gateway:
+  twiggy_mcp:
     build:
-      context: ./mcp_gateway
+      context: ./twiggy_mcp
     restart: unless-stopped
     depends_on:
-      commerce_api:
+      twiggy_api:
         condition: service_healthy
     environment:
       DATABASE_URL: ${DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET}
       GEMINI_API_KEY: ${GEMINI_API_KEY}
-      COMMERCE_API_URL: http://commerce_api:8010
+      TWIGGY_API_URL: http://twiggy_api:8010
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://127.0.0.1:8011/health"]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 20s
+      start_period: 45s
 
-  agent_api:
+  genie_agent:
     build:
-      context: ./agent_api
+      context: ./genie_agent
     restart: unless-stopped
     depends_on:
-      mcp_gateway:
+      twiggy_mcp:
         condition: service_healthy
     environment:
       DATABASE_URL: ${DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET}
       GEMINI_API_KEY: ${GEMINI_API_KEY}
-      COMMERCE_API_URL: http://commerce_api:8010
-      MCP_GATEWAY_URL: http://mcp_gateway:8011/mcp
+      TWIGGY_API_URL: http://twiggy_api:8010
+      TWIGGY_MCP_URL: http://twiggy_mcp:8011/mcp
+      TWIGGY_PARTNER_MCP_URL: http://twiggy_mcp:8011/partner/mcp
+      GENIE_MODEL: ${GENIE_MODEL:-gemini-2.5-flash}
+      SIMULATOR_STEP_SECONDS: ${SIMULATOR_STEP_SECONDS:-8}
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       LANGFUSE_HOST: ${LANGFUSE_HOST:-https://langfuse.merishiksha.com}
@@ -54,20 +62,20 @@ services:
       retries: 5
       start_period: 20s
 
-  frontend:
+  twiggy_web:
     build:
-      context: ./frontend
+      context: ./twiggy_web
       args:
-        VITE_COMMERCE_API_URL: /commerce
-        VITE_MCP_GATEWAY_URL: /gateway
-        VITE_AGENT_API_URL: /agent
+        VITE_TWIGGY_API_URL: /api
+        VITE_TWIGGY_MCP_URL: /mcp
+        VITE_GENIE_AGENT_URL: /agent
     restart: unless-stopped
     depends_on:
-      commerce_api:
+      twiggy_api:
         condition: service_healthy
-      mcp_gateway:
+      twiggy_mcp:
         condition: service_healthy
-      agent_api:
+      genie_agent:
         condition: service_healthy
     expose:
       - "80"

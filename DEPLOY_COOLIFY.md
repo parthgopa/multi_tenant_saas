@@ -1,75 +1,132 @@
-# Deploying Ether to Your Ubuntu VPS via Coolify
+# Deploying Twiggy Genie to Production via Coolify
 
-This project is packaged as a **single Docker Compose stack** where Nginx serves the React + Tailwind CSS v4 frontend and reverse-proxies all 3 backend services + WebSockets under **one single domain** (zero CORS errors, zero HTTPS mixed-content issues, and no extra firewall ports needed).
+Twiggy Genie runs as a **single Docker Compose stack** where Nginx serves the React + Tailwind CSS v4 frontend and reverse-proxies all backend REST APIs, WebSockets, unbuffered Streamable HTTP MCP endpoints, and Genie SSE streams under **one HTTPS domain** (zero CORS errors, zero mixed-content issues, and no extra exposed firewall ports).
 
 ```text
 Internet (HTTPS / WSS)
    │
-   ▼  Coolify Traefik → frontend container (port 80)
-┌─────────────────────────────────────────────────────────────────┐
-│ Nginx Reverse Proxy (frontend)                                  │
-│   /           → React + Tailwind CSS v4 SPA                     │
-│   /commerce/* → http://commerce_api:8010/*  (+ WebSockets!)     │
-│   /gateway/*  → http://mcp_gateway:8011/*   (Streamable /mcp)   │
-│   /agent/*    → http://agent_api:8012/*     (LangGraph AI)      │
-└───────────────────────────────┬─────────────────────────────────┘
-                                │ Internal Docker Network
-                                ▼
-             VPS PostgreSQL 17 + pgvector (ai_mcp_platform)
+   ▼  Coolify Traefik → twiggy_web container (port 80)
+┌─────────────────────────────────────────────────────────────────────────┐
+│ Nginx Reverse Proxy (twiggy_web)                                        │
+│   /             → React + Tailwind CSS v4 SPA                           │
+│   /mcp          → http://twiggy_mcp:8011/mcp         (Customer MCP)     │
+│   /partner/mcp  → http://twiggy_mcp:8011/partner/mcp (Partner Ops MCP)  │
+│   /api/         → http://twiggy_api:8010/api/        (REST & Eval Auth) │
+│   /ws/          → http://twiggy_api:8010/ws/         (Live WebSockets)  │
+│   /agent/       → http://genie_agent:8012/           (Genie SSE Stream) │
+└─────────────────────────────────┬───────────────────────────────────────┘
+                                  │ Internal Docker Network
+                                  ▼
+         PostgreSQL 17 + pgvector (`twiggy_genie` database)
 ```
+
+> **Note on Streaming:** `/mcp`, `/partner/mcp`, and `/agent/` are hardened with `proxy_set_header Connection "";`, `proxy_buffering off;`, `proxy_cache off;`, and `X-Accel-Buffering: no` so Streamable HTTP MCP and Server-Sent Events (SSE) flow through Coolify Traefik without buffering or premature stalls.
 
 ---
 
-## Step 1: Push Your Repo to GitHub
+## Step 1: Push Your Repository to GitHub
+
+Use `<your-repo-url>` as your public GitHub repository placeholder:
 
 ```bash
-cd "/Users/parth/My Projects/Multi-Tenant SaaS"
-git init
 git add .
-git commit -m "Complete Ether Multi-Tenant SaaS MCP Gateway & AI Ops Co-Pilot"
-# Add your GitHub remote and push (ensure .env is NOT committed — .gitignore already excludes it!)
-git remote add origin https://github.com/<your-username>/<your-repo>.git
+git commit -m "Deploy Twiggy Genie v2.5 production stack"
+git remote add origin <your-repo-url>
 git branch -M main
 git push -u origin main
 ```
 
+> Ensure `.env` is never committed — `.gitignore` excludes local environment files.
+
 ---
 
-## Step 2: Create 1 Docker Compose Resource in Coolify
+## Step 2: Create a Docker Compose Resource in Coolify
 
 1. Open your Coolify dashboard → **Projects** → select your project → **+ Add New Resource**.
-2. Choose **Git Repository (Public or Private)** and select your GitHub repository (`main` branch).
-3. Under **Build Pack**, select **Docker Compose** (Coolify automatically detects `/docker-compose.yml`).
-4. In **Environment Variables**, add these 3 secrets (mark `GEMINI_API_KEY` and `JWT_SECRET` as secret):
-   - `DATABASE_URL` = `postgres://postgres:<your-password>@<your-vps-ip>:5432/ai_mcp_platform`
-     *(Tip: if your PostgreSQL container is on the same Coolify Docker network, you can also use its Coolify internal hostname instead of the public IP!)*
-   - `GEMINI_API_KEY` = `<your-gemini-api-key>`
-   - `JWT_SECRET` = `<a-strong-random-32-char-secret>`
-   - *(Optional — Langfuse Observability)*:
-     - `LANGFUSE_PUBLIC_KEY` = `<your-pk-lf-key>`
-     - `LANGFUSE_SECRET_KEY` = `<your-sk-lf-key>`
-     - `LANGFUSE_HOST` = `https://langfuse.merishiksha.com`
-5. Under **Services → `frontend` → Domains**:
-   - Assign your domain (e.g., `https://market.yourdomain.com`) — Coolify routes HTTPS traffic to `frontend:80` automatically.
-   - *(Note: If you use a Coolify domain, you can remove or ignore the `ports: "8080:80"` mapping, or leave `APP_PORT=8080` if you also want direct IP access at `http://<your-vps-ip>:8080`.)*
-6. Click **Deploy**!
+2. Choose **Git Repository** and connect `<your-repo-url>` on the `main` branch.
+3. Under **Build Pack**, select **Docker Compose** (Coolify automatically reads `docker-compose.yml`).
+4. Under **Services → `twiggy_web` → Domains**, assign `https://<your-domain>` (Coolify Traefik terminates TLS and forwards HTTP traffic to `twiggy_web:80`).
+5. Configure the Environment Variables below and click **Deploy**.
 
 ---
 
-## Step 3: Verify Production Deployment
+## Coolify Environment Variables Checklist
 
-Once Coolify shows all 4 containers **Healthy**:
-- **App & Storefront:** `https://market.yourdomain.com/`
-- **Commerce API Docs:** `https://market.yourdomain.com/commerce/docs`
-- **MCP Gateway (for external AI clients like Claude / Cursor):** `https://market.yourdomain.com/gateway/mcp`
-- **Live WebSocket Notifications:** Automatically connects via `wss://market.yourdomain.com/commerce/ws/notifications`!
+> **Database Upgrade Note (Old Ether → Twiggy Genie):**  
+> Change the database name in `DATABASE_URL` from the legacy `ai_mcp_platform` database to the isolated **`twiggy_genie`** PostgreSQL database (with `pgvector` enabled). Leave `ai_mcp_platform` untouched if still in use.
+
+| Variable | Required | Default / Example | Change from Legacy Setup? | Notes |
+| :--- | :---: | :--- | :---: | :--- |
+| `DATABASE_URL` | **Yes** | `postgresql+asyncpg://postgres:<db-password>@<your-vps-host>:5432/twiggy_genie` | **Yes** (`ai_mcp_platform` → `twiggy_genie`) | Use Coolify internal Postgres hostname if on the same Docker network |
+| `GEMINI_API_KEY` | **Yes** | `<your-gemini-api-key>` | No (keep) | Mark **Secret**. Powers Genie LangGraph agent, embeddings, and Gemini audio voice STT |
+| `JWT_SECRET` | **Yes** | `<strong-random-32-char-secret>` | No (keep) | Mark **Secret**. Signs customer, partner, and `/api/eval/token` Bearer JWTs |
+| `LANGFUSE_PUBLIC_KEY` | Optional | `<your-langfuse-public-key>` | No (keep) | Observability trace ingestion |
+| `LANGFUSE_SECRET_KEY` | Optional | `<your-langfuse-secret-key>` | No (keep) | Mark **Secret**. Observability trace ingestion |
+| `LANGFUSE_HOST` | Optional | `https://langfuse.merishiksha.com` | No (keep) | Langfuse server URL |
+| `LANGFUSE_BASE_URL` | Optional | `https://langfuse.merishiksha.com` | No (keep) | Mirror host used by Langfuse SDK v5 |
+| `GOOGLE_MAPS_API_KEY` | Optional | `<your-google-maps-api-key>` | **New (optional)** | Enables Google Routes ETA & Weather; automatically falls back to Haversine + Open-Meteo if unset |
+| `SIMULATOR_STEP_SECONDS` | Optional | `8` | **New (optional)** | Seconds per order lifecycle transition (`PLACED` → `DELIVERED`) |
+| `GENIE_MODEL` | Optional | `gemini-2.5-flash` | **New (optional)** | Overrides Gemini model name used by `genie_agent` |
+
+*(Frontend build args `VITE_TWIGGY_API_URL=/api`, `VITE_TWIGGY_MCP_URL=/mcp`, and `VITE_GENIE_AGENT_URL=/agent` are baked into `twiggy_web` automatically by `docker-compose.yml`.)*
 
 ---
 
-## Local 1-Command Development (No Docker Needed)
+## Step 3: Production Verification Commands
 
-Whenever you want to develop locally on your Mac without opening 4 terminals:
+Replace `<your-domain>` with your live Coolify domain.
+
+### 1. Health Check (SPA / API / MCP / Agent)
+
+```bash
+curl -fsS https://<your-domain>/api/health || curl -fsS https://<your-domain>/health
+```
+
+*(Note: Nginx routes `/api/*` to `twiggy_api:8010/api/*`; inside the Docker network, `curl -sf http://127.0.0.1:8010/health`, `http://twiggy_mcp:8011/health`, and `http://genie_agent:8012/health` verify each container directly via Coolify healthchecks.)*
+
+### 2. Hackathon Judge Token Provisioning (`POST /api/eval/token`)
+
+```bash
+EVAL_TOKEN=$(curl -fsS -X POST https://<your-domain>/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{
+    "diet": "veg",
+    "allergens": ["peanuts"],
+    "city": "Bengaluru",
+    "budget": 500
+  }' | python3 -c "import sys, json; print(json.load(sys.stdin)['token'])")
+
+echo "Token issued: ${EVAL_TOKEN:0:24}..."
+```
+
+### 3. Contextual Time-of-Day & Weather Suggestions (`/api/suggestions/context`)
+
+```bash
+curl -fsS "https://<your-domain>/api/suggestions/context?city=Bengaluru" \
+  -H "Authorization: Bearer ${EVAL_TOKEN}" | python3 -m json.tool
+```
+
+### 4. Remote Customer MCP Endpoint Check (`https://<your-domain>/mcp`)
+
+Verify unauthorized access is rejected and then inspect live Streamable HTTP tools with **MCP Inspector**:
+
+```bash
+# Expect HTTP 401/403 without Bearer token
+curl -i -sS -X POST https://<your-domain>/mcp \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | head -n 10
+
+# Launch MCP Inspector against the live HTTPS endpoint
+npx @modelcontextprotocol/inspector \
+  --transport http \
+  --server-url https://<your-domain>/mcp \
+  --header "Authorization: Bearer ${EVAL_TOKEN}"
+```
+
+### 5. Local 1-Command Development (Optional)
+
 ```bash
 python3 dev.py
 ```
+
 Press **`Ctrl+C`** once to stop all 4 services cleanly.

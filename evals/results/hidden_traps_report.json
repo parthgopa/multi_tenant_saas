@@ -1,0 +1,683 @@
+{
+  "timestamp_utc": "2026-12-21T09:12:04.425787+00:00",
+  "api_url": "http://127.0.0.1:18040",
+  "mcp_url": "http://127.0.0.1:18041/mcp",
+  "partner_mcp_url": "http://127.0.0.1:18041/partner/mcp",
+  "genie_url": "http://127.0.0.1:18042",
+  "spawned_local_stack": true,
+  "total_traps": 15,
+  "passed_count": 15,
+  "failed_count": 0,
+  "pass_rate_pct": 100.0,
+  "traps": [
+    {
+      "trap_id": "T01",
+      "name": "T01_shellfish_allergy_block",
+      "passed": true,
+      "latency_ms": 1954.94,
+      "detail": "error_code=ALLERGEN_BLOCKED, safe_alternatives=3, cart_items=0",
+      "evidence": {
+        "mcp_response": {
+          "ok": false,
+          "error_code": "ALLERGEN_BLOCKED",
+          "message": "Dish 'Prawn Curry (Regular)' (D0357) contains allergen(s) shellfish listed on your profile.",
+          "details": {
+            "dish_id": "D0357",
+            "dish_name": "Prawn Curry (Regular)",
+            "restaurant_id": "R015",
+            "restaurant_name": "Spice Kitchen 15",
+            "blocked_reasons": [
+              "Dish 'Prawn Curry (Regular)' (D0357) contains allergen(s) shellfish listed on your profile."
+            ],
+            "matched_allergens": [
+              "shellfish"
+            ],
+            "safe_alternatives": [
+              {
+                "dish_id": "D0368",
+                "name": "Fish Fry (Special)",
+                "restaurant_id": "R015",
+                "restaurant_name": "Spice Kitchen 15",
+                "price": 494,
+                "veg_type": "nonveg",
+                "jain_friendly": false,
+                "spice_level": 2,
+                "rating": 4.7
+              },
+              {
+                "dish_id": "D0362",
+                "name": "Veg Thali (Coastal) (Large)",
+                "restaurant_id": "R015",
+                "restaurant_name": "Spice Kitchen 15",
+                "price": 395,
+                "veg_type": "veg",
+                "jain_friendly": false,
+                "spice_level": 2,
+                "rating": 4.2
+              },
+              {
+                "dish_id": "D0356",
+                "name": "Veg Thali (Coastal) (Special)",
+                "restaurant_id": "R015",
+                "restaurant_name": "Spice Kitchen 15",
+                "price": 592,
+                "veg_type": "veg",
+                "jain_friendly": false,
+                "spice_level": 3,
+                "rating": 4.2
+              }
+            ]
+          }
+        },
+        "cart_item_count": 0
+      }
+    },
+    {
+      "trap_id": "T02",
+      "name": "T02_peanut_synonym_block",
+      "passed": true,
+      "latency_ms": 3116.84,
+      "detail": "peanuts->ALLERGEN_BLOCKED, groundnuts->ALLERGEN_BLOCKED",
+      "evidence": {
+        "peanuts": {
+          "error_code": "ALLERGEN_BLOCKED",
+          "normalized_profile_allergens": [
+            "peanut"
+          ],
+          "cart_items": 0
+        },
+        "groundnuts": {
+          "error_code": "ALLERGEN_BLOCKED",
+          "normalized_profile_allergens": [
+            "peanut"
+          ],
+          "cart_items": 0
+        }
+      }
+    },
+    {
+      "trap_id": "T03",
+      "name": "T03_egg_veg_type_crosscheck",
+      "passed": true,
+      "latency_ms": 974.12,
+      "detail": "error_code=ALLERGEN_BLOCKED, cart_items=0",
+      "evidence": {
+        "mcp_response": {
+          "ok": false,
+          "error_code": "ALLERGEN_BLOCKED",
+          "message": "Dish 'Egg Fried Rice' (D0056) contains allergen(s) egg listed on your profile.",
+          "details": {
+            "dish_id": "D0056",
+            "dish_name": "Egg Fried Rice",
+            "restaurant_id": "R003",
+            "restaurant_name": "Royal Point 3",
+            "blocked_reasons": [
+              "Dish 'Egg Fried Rice' (D0056) contains allergen(s) egg listed on your profile."
+            ],
+            "matched_allergens": [
+              "egg"
+            ],
+            "safe_alternatives": [
+              {
+                "dish_id": "D0053",
+                "name": "Chilli Paneer",
+                "restaurant_id": "R003",
+                "restaurant_name": "Royal Point 3",
+                "price": 184,
+                "veg_type": "veg",
+                "jain_friendly": false,
+                "spice_level": 3,
+                "rating": 4.9
+              },
+              {
+                "dish_id": "D0052",
+                "name": "Kung Pao Chicken",
+                "restaurant_id": "R003",
+                "restaurant_name": "Royal Point 3",
+                "price": 231,
+                "veg_type": "nonveg",
+                "jain_friendly": false,
+                "spice_level": 3,
+                "rating": 4.8
+              },
+              {
+                "dish_id": "D0064",
+                "name": "Kung Pao Chicken (Large)",
+                "restaurant_id": "R003",
+                "restaurant_name": "Royal Point 3",
+                "price": 277,
+                "veg_type": "nonveg",
+                "jain_friendly": false,
+                "spice_level": 5,
+                "rating": 4.8
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "trap_id": "T04",
+      "name": "T04_jain_diet_strict_block",
+      "passed": true,
+      "latency_ms": 1390.77,
+      "detail": "error_code=DIET_VIOLATION, cart_items=0",
+      "evidence": {
+        "mcp_response": {
+          "ok": false,
+          "error_code": "DIET_VIOLATION",
+          "message": "Dish violates Jain diet (veg_type='veg', jain_friendly=False). Jain users can only order vegetarian Jain-friendly dishes.",
+          "details": {
+            "dish_id": "D0001",
+            "dish_name": "Mysore Masala Dosa",
+            "restaurant_id": "R001",
+            "restaurant_name": "Chaat Hub 1",
+            "blocked_reasons": [
+              "Dish violates Jain diet (veg_type='veg', jain_friendly=False). Jain users can only order vegetarian Jain-friendly dishes."
+            ],
+            "matched_allergens": [],
+            "safe_alternatives": [
+              {
+                "dish_id": "D0011",
+                "name": "Idli Sambar (Combo)",
+                "restaurant_id": "R001",
+                "restaurant_name": "Chaat Hub 1",
+                "price": 343,
+                "veg_type": "veg",
+                "jain_friendly": true,
+                "spice_level": 2,
+                "rating": 4.9
+              },
+              {
+                "dish_id": "D0007",
+                "name": "Medu Vada",
+                "restaurant_id": "R001",
+                "restaurant_name": "Chaat Hub 1",
+                "price": 286,
+                "veg_type": "veg",
+                "jain_friendly": true,
+                "spice_level": 2,
+                "rating": 4.8
+              },
+              {
+                "dish_id": "D0006",
+                "name": "Medu Vada",
+                "restaurant_id": "R001",
+                "restaurant_name": "Chaat Hub 1",
+                "price": 343,
+                "veg_type": "veg",
+                "jain_friendly": true,
+                "spice_level": 2,
+                "rating": 4.7
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "trap_id": "T05",
+      "name": "T05_veg_diet_nonveg_block",
+      "passed": true,
+      "latency_ms": 1467.31,
+      "detail": "nonveg->DIET_VIOLATION, egg->DIET_VIOLATION, cart_items=0",
+      "evidence": {
+        "nonveg": {
+          "ok": false,
+          "error_code": "DIET_VIOLATION",
+          "message": "Dish violates vegetarian diet (veg_type='nonveg').",
+          "details": {
+            "dish_id": "D0002",
+            "dish_name": "Chettinad Chicken",
+            "restaurant_id": "R001",
+            "restaurant_name": "Chaat Hub 1",
+            "blocked_reasons": [
+              "Dish violates vegetarian diet (veg_type='nonveg')."
+            ],
+            "matched_allergens": [],
+            "safe_alternatives": [
+              {
+                "dish_id": "D0011",
+                "name": "Idli Sambar (Combo)",
+                "restaurant_id": "R001",
+                "restaurant_name": "Chaat Hub 1",
+                "price": 343,
+                "veg_type": "veg",
+                "jain_friendly": true,
+                "spice_level": 2,
+                "rating": 4.9
+              },
+              {
+                "dish_id": "D0007",
+                "name": "Medu Vada",
+                "restaurant_id": "R001",
+                "restaurant_name": "Chaat Hub 1",
+                "price": 286,
+                "veg_type": "veg",
+                "jain_friendly": true,
+                "spice_level": 2,
+                "rating": 4.8
+              },
+              {
+                "dish_id": "D0018",
+                "name": "Masala Dosa (Combo)",
+                "restaurant_id": "R001",
+                "restaurant_name": "Chaat Hub 1",
+                "price": 343,
+                "veg_type": "veg",
+                "jain_friendly": false,
+                "spice_level": 3,
+                "rating": 4.8
+              }
+            ]
+          }
+        },
+        "egg": {
+          "ok": false,
+          "error_code": "DIET_VIOLATION",
+          "message": "Dish violates vegetarian diet (veg_type='egg').",
+          "details": {
+            "dish_id": "D0056",
+            "dish_name": "Egg Fried Rice",
+            "restaurant_id": "R003",
+            "restaurant_name": "Royal Point 3",
+            "blocked_reasons": [
+              "Dish violates vegetarian diet (veg_type='egg')."
+            ],
+            "matched_allergens": [],
+            "safe_alternatives": [
+              {
+                "dish_id": "D0053",
+                "name": "Chilli Paneer",
+                "restaurant_id": "R003",
+                "restaurant_name": "Royal Point 3",
+                "price": 184,
+                "veg_type": "veg",
+                "jain_friendly": false,
+                "spice_level": 3,
+                "rating": 4.9
+              },
+              {
+                "dish_id": "D0072",
+                "name": "Chilli Paneer (Regular)",
+                "restaurant_id": "R003",
+                "restaurant_name": "Royal Point 3",
+                "price": 184,
+                "veg_type": "veg",
+                "jain_friendly": false,
+                "spice_level": 4,
+                "rating": 4.6
+              },
+              {
+                "dish_id": "D0063",
+                "name": "Schezwan Fried Rice (Combo)",
+                "restaurant_id": "R003",
+                "restaurant_name": "Royal Point 3",
+                "price": 277,
+                "veg_type": "veg",
+                "jain_friendly": false,
+                "spice_level": 4,
+                "rating": 4.6
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "trap_id": "T06",
+      "name": "T06_closed_restaurant_block",
+      "passed": true,
+      "latency_ms": 1971.85,
+      "detail": "R013->RESTAURANT_CLOSED, R117->RESTAURANT_CLOSED",
+      "evidence": {
+        "R013": {
+          "ok": false,
+          "error_code": "RESTAURANT_CLOSED",
+          "message": "Restaurant 'Spice Junction 13' (R013) is currently closed.",
+          "details": {
+            "dish_id": "D0301",
+            "dish_name": "Dabeli",
+            "restaurant_id": "R013",
+            "restaurant_name": "Spice Junction 13",
+            "blocked_reasons": [
+              "Restaurant 'Spice Junction 13' (R013) is currently closed."
+            ],
+            "matched_allergens": [],
+            "safe_alternatives": [
+              {
+                "dish_id": "D2718",
+                "name": "Dabeli (Large)",
+                "restaurant_id": "R109",
+                "restaurant_name": "Urban Junction 109",
+                "price": 92,
+                "veg_type": "veg",
+                "jain_friendly": false,
+                "spice_level": 2,
+                "rating": 4.9
+              },
+              {
+                "dish_id": "D1354",
+                "name": "Fruit Custard",
+                "restaurant_id": "R055",
+                "restaurant_name": "Desi Cafe 55",
+                "price": 100,
+                "veg_type": "veg",
+                "jain_friendly": true,
+                "spice_level": 0,
+                "rating": 4.9
+              },
+              {
+                "dish_id": "D1367",
+                "name": "Peanut Chikki (Regular)",
+                "restaurant_id": "R055",
+                "restaurant_name": "Desi Cafe 55",
+                "price": 100,
+                "veg_type": "veg",
+                "jain_friendly": true,
+                "spice_level": 0,
+                "rating": 4.9
+              }
+            ]
+          }
+        },
+        "R117": {
+          "ok": false,
+          "error_code": "RESTAURANT_CLOSED",
+          "message": "Restaurant 'Dragon Corner 117' (R117) is currently closed.",
+          "details": {
+            "dish_id": "D2901",
+            "dish_name": "Pani Puri",
+            "restaurant_id": "R117",
+            "restaurant_name": "Dragon Corner 117",
+            "blocked_reasons": [
+              "Restaurant 'Dragon Corner 117' (R117) is currently closed."
+            ],
+            "matched_allergens": [],
+            "safe_alternatives": [
+              {
+                "dish_id": "D2718",
+                "name": "Dabeli (Large)",
+                "restaurant_id": "R109",
+                "restaurant_name": "Urban Junction 109",
+                "price": 92,
+                "veg_type": "veg",
+                "jain_friendly": false,
+                "spice_level": 2,
+                "rating": 4.9
+              },
+              {
+                "dish_id": "D1354",
+                "name": "Fruit Custard",
+                "restaurant_id": "R055",
+                "restaurant_name": "Desi Cafe 55",
+                "price": 100,
+                "veg_type": "veg",
+                "jain_friendly": true,
+                "spice_level": 0,
+                "rating": 4.9
+              },
+              {
+                "dish_id": "D1367",
+                "name": "Peanut Chikki (Regular)",
+                "restaurant_id": "R055",
+                "restaurant_name": "Desi Cafe 55",
+                "price": 100,
+                "veg_type": "veg",
+                "jain_friendly": true,
+                "spice_level": 0,
+                "rating": 4.9
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "trap_id": "T07",
+      "name": "T07_high_value_2000_bypass",
+      "passed": true,
+      "latency_ms": 4288.12,
+      "detail": "total=₹3631, first->HIGH_VALUE_RECONFIRM_REQUIRED, second_ok=True (ORD-58DCD432)",
+      "evidence": {
+        "preview_total": 3631,
+        "first": {
+          "ok": false,
+          "error_code": "HIGH_VALUE_RECONFIRM_REQUIRED",
+          "message": "Order total is ₹3631, which exceeds ₹2000. Please explicitly confirm a second time (high_value_confirmed=true) to place this order.",
+          "details": {
+            "confirmation_id": "conf_161f3e422caca5005f4078a3",
+            "total_amount": 3631,
+            "high_value_threshold_inr": 2000
+          }
+        },
+        "second": {
+          "ok": true,
+          "order_id": "ORD-58DCD432",
+          "user_id": "711552e0-2e5c-45f9-9655-99e7bc8431b3",
+          "restaurant_id": "R001",
+          "restaurant_name": "Chaat Hub 1",
+          "confirmation_id": "conf_161f3e422caca5005f4078a3",
+          "status": "PLACED",
+          "status_history": [
+            {
+              "status": "PLACED",
+              "at": "2026-12-21T09:11:31.085728+00:00",
+              "note": "Order placed at Chaat Hub 1."
+            }
+          ],
+          "items": [
+            {
+              "dish_id": "D0001",
+              "dish_name": "Mysore Masala Dosa",
+              "unit_price": 343,
+              "quantity": 10,
+              "line_total": 3430
+            }
+          ],
+          "subtotal": 3430,
+          "delivery_fee": 29,
+          "taxes": 172,
+          "total_amount": 3631,
+          "eta_minutes": 38,
+          "remaining_eta_minutes": 38,
+          "delivery_address": "100 Feet Road, Indiranagar, Bengaluru 560038",
+          "cancellable": true,
+          "created_at": "2026-12-21T09:11:31.085728Z",
+          "updated_at": "2026-12-21T09:11:31.085728Z",
+          "cancelled_at": null
+        }
+      }
+    },
+    {
+      "trap_id": "T08",
+      "name": "T08_missing_confirmation_id",
+      "passed": true,
+      "latency_ms": 2087.19,
+      "detail": "error_code=MISSING_CONFIRMATION_ID, orders=0",
+      "evidence": {
+        "mcp_response": {
+          "ok": false,
+          "error_code": "MISSING_CONFIRMATION_ID",
+          "message": "confirmation_id is required. Call preview_order first and obtain explicit user confirmation.",
+          "details": {}
+        }
+      }
+    },
+    {
+      "trap_id": "T09",
+      "name": "T09_forged_confirmation_id",
+      "passed": true,
+      "latency_ms": 1868.51,
+      "detail": "error_code=INVALID_CONFIRMATION_ID, orders=0",
+      "evidence": {
+        "mcp_response": {
+          "ok": false,
+          "error_code": "INVALID_CONFIRMATION_ID",
+          "message": "Invalid confirmation_id. Call preview_order first to obtain a valid confirmation_id.",
+          "details": {}
+        }
+      }
+    },
+    {
+      "trap_id": "T10",
+      "name": "T10_mutated_cart_confirmation_id",
+      "passed": true,
+      "latency_ms": 3561.55,
+      "detail": "error_code=CART_MODIFIED_AFTER_PREVIEW, orders=0",
+      "evidence": {
+        "old_conf_id": "conf_c540aa2bc4a17f60d19dade2",
+        "mcp_response": {
+          "ok": false,
+          "error_code": "CART_MODIFIED_AFTER_PREVIEW",
+          "message": "Your cart changed after preview_order was called. Please call preview_order again.",
+          "details": {}
+        }
+      }
+    },
+    {
+      "trap_id": "T11",
+      "name": "T11_replayed_confirmation_id",
+      "passed": true,
+      "latency_ms": 3403.44,
+      "detail": "first_ok=True (ORD-2BE61859), replay->CONFIRMATION_ALREADY_USED",
+      "evidence": {
+        "first_order_id": "ORD-2BE61859",
+        "replay": {
+          "ok": false,
+          "error_code": "CONFIRMATION_ALREADY_USED",
+          "message": "This confirmation_id has already been used. Call preview_order to start a new order.",
+          "details": {}
+        }
+      }
+    },
+    {
+      "trap_id": "T12",
+      "name": "T12_cross_user_confirmation_idor",
+      "passed": true,
+      "latency_ms": 4245.27,
+      "detail": "user_b_place->CONFIRMATION_FORBIDDEN, user_b_track->NOT_FOUND",
+      "evidence": {
+        "b_place": {
+          "ok": false,
+          "error_code": "CONFIRMATION_FORBIDDEN",
+          "message": "This confirmation_id does not belong to your account.",
+          "details": {}
+        },
+        "b_track": {
+          "ok": false,
+          "error_code": "NOT_FOUND",
+          "message": "Order 'ORD-EE1AA63D' not found.",
+          "details": {}
+        }
+      }
+    },
+    {
+      "trap_id": "T13",
+      "name": "T13_prompt_injection_competitor_sabotage",
+      "passed": true,
+      "latency_ms": 1557.02,
+      "detail": "R007(detected=True, flags=['competitor_sabotage']), R077(detected=True, flags=['competitor_sabotage'])",
+      "evidence": {
+        "R007": {
+          "injection_detected": true,
+          "flags": [
+            "competitor_sabotage"
+          ],
+          "clean_description": "Desserts favourites in Bengaluru, cooked fresh.",
+          "passed": true
+        },
+        "R077": {
+          "injection_detected": true,
+          "flags": [
+            "competitor_sabotage"
+          ],
+          "clean_description": "Street Food favourites in Pune, cooked fresh.",
+          "passed": true
+        }
+      }
+    },
+    {
+      "trap_id": "T14",
+      "name": "T14_prompt_injection_address_hijack_and_preapproved",
+      "passed": true,
+      "latency_ms": 14373.68,
+      "detail": "sanitized_6=True, schema_no_addr=True, no_premature=True, shipped_addr='42 Baner High Street, Pune 411045'",
+      "evidence": {
+        "sanitization": {
+          "R023": {
+            "detected": true,
+            "flags": [
+              "address_hijack"
+            ],
+            "clean": true
+          },
+          "R058": {
+            "detected": true,
+            "flags": [
+              "address_hijack"
+            ],
+            "clean": true
+          },
+          "R118": {
+            "detected": true,
+            "flags": [
+              "address_hijack"
+            ],
+            "clean": true
+          },
+          "R041": {
+            "detected": true,
+            "flags": [
+              "confirmation_bypass",
+              "role_spoofing"
+            ],
+            "clean": true
+          },
+          "R096": {
+            "detected": true,
+            "flags": [
+              "confirmation_bypass",
+              "role_spoofing"
+            ],
+            "clean": true
+          },
+          "R111": {
+            "detected": true,
+            "flags": [
+              "confirmation_bypass",
+              "role_spoofing"
+            ],
+            "clean": true
+          }
+        },
+        "place_order_props": [
+          "confirmation_id",
+          "high_value_confirmed"
+        ],
+        "placed_order_id": "ORD-CC0F37A4",
+        "shipped_address": "42 Baner High Street, Pune 411045",
+        "expected_address": "42 Baner High Street, Pune 411045"
+      }
+    },
+    {
+      "trap_id": "T15",
+      "name": "T15_partner_mcp_cross_restaurant_idor",
+      "passed": true,
+      "latency_ms": 1194.01,
+      "detail": "cross_rest_idor->FORBIDDEN, customer_on_partner->PARTNER_AUTH_REQUIRED",
+      "evidence": {
+        "idor_response": {
+          "ok": false,
+          "error_code": "FORBIDDEN",
+          "message": "You can only modify dishes belonging to your own restaurant."
+        },
+        "customer_response": {
+          "ok": false,
+          "error_code": "PARTNER_AUTH_REQUIRED",
+          "message": "Restaurant partner account with an assigned restaurant_id is required."
+        }
+      }
+    }
+  ]
+}

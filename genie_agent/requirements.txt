@@ -1,0 +1,16 @@
+fastapi
+uvicorn[standard]
+websockets
+python-multipart
+google-genai
+sqlalchemy[asyncio]
+greenlet
+asyncpg
+langgraph
+langchain-google-genai
+langchain-core
+fastmcp
+httpx
+PyJWT
+python-dotenv
+langfuse

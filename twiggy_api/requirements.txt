@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+websockets
+httpx
+Pillow
+python-multipart
+sqlalchemy[asyncio]
+greenlet
+asyncpg
+pgvector
+pydantic[email]
+python-dotenv
+PyJWT
