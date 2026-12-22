@@ -226,6 +226,7 @@ async def get_context_suggestions(
                 dish_name=dish.name,
                 image_url=dish.image_url,
                 restaurant_id=rest.id,
+                restaurant_slug=rest.slug,
                 restaurant_name=rest.name,
                 restaurant_image_url=rest.image_url,
                 cuisine=rest.cuisine,

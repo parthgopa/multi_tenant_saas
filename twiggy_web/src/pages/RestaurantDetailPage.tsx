@@ -18,7 +18,6 @@ import {
   TbClock,
   TbFlame,
   TbMessageCircle,
-  TbReplace,
 } from 'react-icons/tb'
 import { CustomerShell } from '../components/layout/CustomerShell'
 import {
@@ -112,12 +111,16 @@ export default function RestaurantDetailPage() {
         setReviewDishId(menuRes.dishes[0].id)
       }
       document.title = `${menuRes.restaurant.name} — Twiggy Genie`
+      // Canonicalize raw DB ID URL (e.g. /restaurants/R038) to clean SEO slug
+      if (menuRes.restaurant.slug && id.toLowerCase() !== menuRes.restaurant.slug.toLowerCase()) {
+        navigate(`/restaurants/${encodeURIComponent(menuRes.restaurant.slug)}`, { replace: true })
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to load this restaurant.')
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [navigate])
 
   useEffect(() => {
     if (!restaurantId) {
@@ -168,7 +171,8 @@ export default function RestaurantDetailPage() {
   const handleAddDish = async (dish: Dish, replaceCart = false) => {
     if (!user || !token) {
       showToast('info', 'Please sign in to add dishes to your cart.')
-      navigate('/auth')
+      const next = restaurantId ? `?next=${encodeURIComponent(`/restaurants/${restaurantId}`)}` : ''
+      navigate(`/auth${next}`)
       return
     }
     setBusyDishId(dish.id)
@@ -286,8 +290,8 @@ export default function RestaurantDetailPage() {
             Back to Explore
           </Link>
           {restaurant && (
-            <span className="font-mono text-[11.5px] text-on-surface-muted">
-              Kitchen ID · {restaurant.id}
+            <span className="text-[12px] font-medium text-on-surface-muted">
+              {restaurant.cuisine} · {restaurant.city}
             </span>
           )}
         </div>
@@ -397,40 +401,20 @@ export default function RestaurantDetailPage() {
 
             {tab === 'menu' ? (
               <div className="space-y-5">
-                {/* Inline Conflict Alert */}
-                {conflict && (
-                  <div className="flex flex-col gap-3 rounded-2xl border border-warning/40 bg-warning-container p-4 text-[13px] text-on-warning-container sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex items-start gap-2.5">
-                      <TbReplace className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
-                      <div>
-                        <p className="font-semibold">Different kitchen in your cart</p>
-                        <p className="mt-0.5 opacity-90">{conflict.message}</p>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Button variant="secondary" size="sm" onClick={() => setConflict(null)}>
-                        Keep Cart
-                      </Button>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        loading={busyDishId === conflict.dish.id}
-                        onClick={() => void handleAddDish(conflict.dish, true)}
-                      >
-                        Switch &amp; Add
-                      </Button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Inline Guardrail Block + Safe Alternatives */}
+                {/* Guardrail Block + Safe Alternatives */}
                 {guardrailError && (
                   <div className="space-y-3 rounded-2xl border border-error/30 bg-error-container p-4 text-[13px] text-on-error-container">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-2.5">
                         <HiMiniExclamationTriangle className="mt-0.5 h-5 w-5 shrink-0 text-error" />
                         <div>
-                          <p className="font-mono text-[11px] font-bold">{guardrailError.code}</p>
+                          <p className="text-[13px] font-semibold">
+                            {guardrailError.code === 'ALLERGEN_BLOCKED'
+                              ? 'Blocked for your allergen safety'
+                              : guardrailError.code === 'DIET_VIOLATION'
+                                ? 'Doesn’t match your dietary profile'
+                                : 'Cannot add this dish'}
+                          </p>
                           <p className="mt-0.5">{guardrailError.message}</p>
                         </div>
                       </div>
@@ -891,6 +875,24 @@ export default function RestaurantDetailPage() {
           </button>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(conflict)}
+        title="Replace items in your cart?"
+        description={
+          conflict
+            ? `Your cart currently contains items from ${cart.restaurant_name || 'another restaurant'}. Food orders come from one kitchen at a time so everything arrives fresh together. Replace your cart with ${conflict.dish.name} from ${restaurant?.name || 'this kitchen'}?`
+            : ''
+        }
+        confirmLabel="Replace Cart & Add"
+        cancelLabel="Keep Existing Cart"
+        tone="primary"
+        loading={Boolean(conflict && busyDishId === conflict.dish.id)}
+        onCancel={() => setConflict(null)}
+        onConfirm={() => {
+          if (conflict) void handleAddDish(conflict.dish, true)
+        }}
+      />
+
       <ConfirmDialog
         open={Boolean(confirmRemoveDish)}
         title={`Remove "${confirmRemoveDish?.name ?? 'dish'}"?`}

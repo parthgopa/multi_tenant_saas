@@ -46,6 +46,7 @@ from schemas import (
     OrderItemResponse,
     OrderResponse,
     PlaceGroupOrderRequest,
+    UpdateGroupPermissionsRequest,
 )
 from security import get_current_user
 from ws_manager import persist_and_broadcast
@@ -149,6 +150,7 @@ def _build_item_and_member_views(
                 "member_user_id": gi.member_user_id,
                 "member_name": gi.member_name,
                 "member_diet": gi.member_diet,
+                "member_allergens": list(gi.member_allergens or []),
                 "item_count": gi.quantity,
                 "subtotal": line_total,
             }
@@ -161,6 +163,7 @@ def _build_item_and_member_views(
             member_user_id=str(v["member_user_id"]),
             member_name=str(v["member_name"]),
             member_diet=str(v["member_diet"]),
+            member_allergens=list(v["member_allergens"]),  # type: ignore[arg-type]
             item_count=int(v["item_count"]),  # type: ignore[arg-type]
             subtotal=int(v["subtotal"]),  # type: ignore[arg-type]
         )
@@ -221,10 +224,15 @@ async def _load_group_response(db: AsyncSession, group_code: str) -> GroupOrderR
         title=group.title,
         city=group.city,
         restaurant_id=group.restaurant_id,
+        restaurant_slug=rest.slug if rest else None,
         restaurant_name=rest.name if rest else None,
         restaurant_image_url=rest.image_url if rest else None,
         restaurant_is_open=rest.is_open if rest else None,
         status=group.status,
+        allow_member_checkout=bool(getattr(group, "allow_member_checkout", True)),
+        order_request_by_user_id=getattr(group, "order_request_by_user_id", None),
+        order_request_by_name=getattr(group, "order_request_by_name", None),
+        order_request_at=getattr(group, "order_request_at", None),
         confirmation_id=group.confirmation_id,
         placed_order_id=group.placed_order_id,
         item_count=sum(it.quantity for it in items),
@@ -271,6 +279,33 @@ def _aggregate_items_for_hash(
     return [(dish_id, qty, price_by_dish[dish_id]) for dish_id, qty in sorted(qty_by_dish.items())]
 
 
+@router.get("", response_model=list[GroupOrderResponse])
+async def list_my_group_orders(
+    user: TwiggyUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[GroupOrderResponse]:
+    """List all group orders hosted or joined by the authenticated user (newest first)."""
+    joined_codes = list(
+        (
+            await db.execute(
+                select(GroupOrderItem.group_code)
+                .where(GroupOrderItem.member_user_id == user.id)
+                .distinct()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    stmt = select(GroupOrder).where(GroupOrder.host_user_id == user.id)
+    if joined_codes:
+        stmt = select(GroupOrder).where(
+            (GroupOrder.host_user_id == user.id) | (GroupOrder.code.in_(joined_codes))
+        )
+    stmt = stmt.order_by(GroupOrder.updated_at.desc()).limit(30)
+    groups = list((await db.execute(stmt)).scalars().all())
+    return [await _load_group_response(db, g.code) for g in groups]
+
+
 @router.post("", response_model=GroupOrderResponse, status_code=status.HTTP_201_CREATED)
 async def create_group_order(
     req: CreateGroupOrderRequest,
@@ -315,6 +350,7 @@ async def create_group_order(
         city=user.city,
         restaurant_id=rest_id,
         status="OPEN",
+        allow_member_checkout=bool(req.allow_member_checkout),
         confirmation_id=None,
         placed_order_id=None,
         expires_at=now + timedelta(hours=GROUP_ORDER_TTL_HOURS),
@@ -379,12 +415,14 @@ async def add_group_order_item(
         restaurant=rest,
     )
     if not safety.is_safe:
+        # Strictly keep safe alternatives locked to the group's restaurant once chosen (fixes cross-restaurant add bug!)
         alternatives = await find_safe_alternatives(
             db,
             user=user,
-            restaurant_id=rest.id,
+            restaurant_id=group.restaurant_id or rest.id,
             exclude_dish_id=dish.id,
             limit=3,
+            same_restaurant_only=bool(group.restaurant_id),
         )
         raise GuardrailError(
             error_code=safety.error_code or "SAFETY_VIOLATION",
@@ -412,16 +450,21 @@ async def add_group_order_item(
     # Single-restaurant consistency
     if group.restaurant_id and group.restaurant_id != rest.id and existing_items:
         if not req.replace_restaurant:
+            curr_rest_name = (
+                await db.execute(select(Restaurant.name).where(Restaurant.id == group.restaurant_id))
+            ).scalar_one_or_none() or "the current restaurant"
             raise GuardrailError(
                 error_code="DIFFERENT_RESTAURANT_IN_CART",
                 message=(
-                    f"This group order already contains items from restaurant '{group.restaurant_id}'. "
-                    "Only the host may switch restaurants with replace_restaurant=true."
+                    f"This group order is locked to {curr_rest_name}. "
+                    "Please pick a dish from the same restaurant, or ask the host to switch kitchens."
                 ),
                 status_code=status.HTTP_409_CONFLICT,
                 details={
                     "current_restaurant_id": group.restaurant_id,
+                    "current_restaurant_name": curr_rest_name,
                     "requested_restaurant_id": rest.id,
+                    "requested_restaurant_name": rest.name,
                 },
             )
         if user.id != group.host_user_id:
@@ -647,13 +690,14 @@ async def _validate_group_snapshot(
     return rest, rows, subtotal, delivery_fee, taxes, total_amount, cart_hash
 
 
-@router.post("/{code}/preview", response_model=GroupOrderPreviewResponse)
-async def preview_group_order(
+@router.patch("/{code}/permissions", response_model=GroupOrderResponse)
+async def update_group_permissions(
     code: str,
+    req: UpdateGroupPermissionsRequest,
     user: TwiggyUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> GroupOrderPreviewResponse:
-    """Host-only preview that creates a real cart-hash-bound OrderConfirmation with road ETA."""
+) -> GroupOrderResponse:
+    """Host-only toggle allowing/disallowing group members to place the order."""
     norm_code = _normalize_code(code)
     group = (
         await db.execute(
@@ -668,7 +712,101 @@ async def preview_group_order(
     if user.id != group.host_user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the group host can preview and place this group order.",
+            detail="Only the group host can change checkout permissions.",
+        )
+    _assert_group_mutable(group)
+    group.allow_member_checkout = bool(req.allow_member_checkout)
+    group.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+
+    resp = await _load_group_response(db, norm_code)
+    await persist_and_broadcast(
+        db,
+        channel=f"group:{norm_code}",
+        order_id=None,
+        title=f"Permissions Updated — {group.title}",
+        message=(
+            "Host allowed any member to place the group order."
+            if group.allow_member_checkout
+            else "Host restricted checkout to host-only."
+        ),
+        event_type="group_updated",
+        payload={
+            "code": norm_code,
+            "action": "permissions_updated",
+            "allow_member_checkout": group.allow_member_checkout,
+        },
+    )
+    return resp
+
+
+@router.post("/{code}/request-order", response_model=GroupOrderResponse)
+async def request_host_to_order(
+    code: str,
+    user: TwiggyUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> GroupOrderResponse:
+    """Allow a non-host member to notify the host that they are ready to place the order."""
+    norm_code = _normalize_code(code)
+    group = (
+        await db.execute(
+            select(GroupOrder).where(GroupOrder.code == norm_code).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if group is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Group order '{norm_code}' not found.",
+        )
+    _assert_group_mutable(group)
+
+    now = datetime.now(timezone.utc)
+    group.order_request_by_user_id = user.id
+    group.order_request_by_name = user.full_name
+    group.order_request_at = now
+    group.updated_at = now
+    await db.commit()
+
+    resp = await _load_group_response(db, norm_code)
+    await persist_and_broadcast(
+        db,
+        channel=f"group:{norm_code}",
+        order_id=None,
+        title=f"Ready to Order — {group.title}",
+        message=f"{user.full_name} asked you to place the group order!",
+        event_type="group_order_requested",
+        payload={
+            "code": norm_code,
+            "requested_by_user_id": user.id,
+            "requested_by_name": user.full_name,
+        },
+    )
+    return resp
+
+
+@router.post("/{code}/preview", response_model=GroupOrderPreviewResponse)
+async def preview_group_order(
+    code: str,
+    user: TwiggyUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> GroupOrderPreviewResponse:
+    """Preview creating a real cart-hash-bound OrderConfirmation (host or allowed member)."""
+    norm_code = _normalize_code(code)
+    group = (
+        await db.execute(
+            select(GroupOrder).where(GroupOrder.code == norm_code).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if group is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Group order '{norm_code}' not found.",
+        )
+    is_host = user.id == group.host_user_id
+    if not is_host and not bool(getattr(group, "allow_member_checkout", True)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the group host can preview and place this group order. Click 'Ask Host to Order' to request permission.",
         )
     _assert_group_mutable(group)
 
@@ -730,6 +868,7 @@ async def preview_group_order(
         confirmation_id=conf.id,
         expires_at=conf.expires_at,
         restaurant_id=rest.id,
+        restaurant_slug=rest.slug,
         restaurant_name=rest.name,
         restaurant_image_url=rest.image_url,
         members=members,
@@ -754,7 +893,7 @@ async def place_group_order(
     user: TwiggyUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> OrderResponse:
-    """Host-only atomic placement converting the group order into a live FoodOrder."""
+    """Atomic placement converting the group order into a live FoodOrder (host or allowed member)."""
     norm_code = _normalize_code(code)
     group = (
         await db.execute(
@@ -766,7 +905,8 @@ async def place_group_order(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Group order '{norm_code}' not found.",
         )
-    if user.id != group.host_user_id:
+    is_host = user.id == group.host_user_id
+    if not is_host and not bool(getattr(group, "allow_member_checkout", True)):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only the group host can place this group order.",

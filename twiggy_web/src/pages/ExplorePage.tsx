@@ -169,59 +169,65 @@ export default function ExplorePage() {
           </div>
         </div>
 
-        {/* Live Weather & Meal-Slot Recommendation Strip */}
+        {/* Live Weather & Meal-Slot Recommendation Strip (High-Visibility Editorial Callout) */}
         {weatherCtx && (
-          <section className="rounded-2xl border border-border-subtle bg-surface-elevated p-4 shadow-[var(--shadow-card)]">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-              <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface-tint text-primary">
+          <section className="rounded-2xl border border-primary/30 bg-gradient-to-r from-surface-tint via-surface-elevated to-surface-elevated p-4 sm:p-5 shadow-[var(--shadow-card)]">
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex items-start gap-3.5">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-primary text-on-primary shadow-xs">
                   {weatherCtx.weather.is_rainy ? (
-                    <TbCloudRain className="h-5 w-5" />
+                    <TbCloudRain className="h-6 w-6" />
                   ) : weatherCtx.weather.condition === 'hot' ? (
-                    <TbTemperature className="h-5 w-5 text-warning" />
+                    <TbTemperature className="h-6 w-6" />
                   ) : (
-                    <TbSun className="h-5 w-5 text-warning" />
+                    <TbSun className="h-6 w-6" />
                   )}
                 </div>
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-primary">
-                      <HiMiniSparkles className="h-3.5 w-3.5" />
-                      {weatherCtx.meal_slot} pick · {Math.round(weatherCtx.weather.temperature_c)}°C
+                    <Badge variant="primary">
+                      <HiMiniSparkles className="h-3 w-3" />
+                      Recommended Now
+                    </Badge>
+                    <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold uppercase tracking-wide text-primary">
+                      {weatherCtx.meal_slot} · {Math.round(weatherCtx.weather.temperature_c)}°C
                     </span>
-                    <span className="text-[11px] text-on-surface-muted">
+                    <span className="text-[11.5px] text-on-surface-muted">
                       {weatherCtx.weather.description}
                     </span>
                   </div>
-                  <p className="mt-0.5 text-[14px] font-semibold text-on-surface">
+                  <p className="mt-1 font-headline text-[17px] font-semibold text-on-surface">
                     {weatherCtx.headline}
                   </p>
                 </div>
               </div>
 
               {weatherCtx.recommendations.length > 0 && (
-                <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-thin">
+                <div className="flex gap-2.5 overflow-x-auto pb-1 scrollbar-thin">
                   {weatherCtx.recommendations.slice(0, 3).map((rec) => (
                     <a
                       key={rec.dish_id}
-                      href={`/restaurants/${encodeURIComponent(rec.restaurant_id)}`}
+                      href={`/restaurants/${encodeURIComponent(rec.restaurant_slug || rec.restaurant_id)}`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="flex shrink-0 items-center gap-2.5 rounded-xl border border-border-subtle bg-surface px-2.5 py-2 text-left transition hover:border-primary/40 hover:bg-surface-tint"
+                      className="flex shrink-0 items-center gap-3 rounded-xl border border-primary/20 bg-surface-elevated px-3 py-2 text-left shadow-xs transition hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-[var(--shadow-card)]"
                     >
                       <FoodThumb
                         src={rec.image_url}
                         alt={rec.dish_name}
                         kind="dish"
                         cuisine={rec.cuisine}
-                        className="h-10 w-10 shrink-0 rounded-lg object-cover border border-border-subtle"
+                        className="h-11 w-11 shrink-0 rounded-lg object-cover border border-border-subtle"
                       />
                       <div className="min-w-0">
-                        <p className="max-w-[140px] truncate text-[12.5px] font-semibold text-on-surface">
+                        <p className="max-w-[155px] truncate text-[12.5px] font-semibold text-on-surface">
                           {rec.dish_name}
                         </p>
+                        <p className="max-w-[155px] truncate text-[11px] text-on-surface-muted">
+                          {rec.restaurant_name}
+                        </p>
                         <p className="text-[11px] text-on-surface-muted">
-                          <span className="font-mono tabular-nums text-on-surface">
+                          <span className="font-mono font-semibold tabular-nums text-on-surface">
                             {formatINR(rec.estimated_total_amount)}
                           </span>{' '}
                           ·{' '}
@@ -366,7 +372,7 @@ export default function ExplorePage() {
               {restaurants.map((rest) => (
                 <a
                   key={rest.id}
-                  href={`/restaurants/${encodeURIComponent(rest.id)}`}
+                  href={`/restaurants/${encodeURIComponent(rest.slug || rest.id)}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="group flex flex-col overflow-hidden rounded-2xl border border-border-subtle bg-surface-elevated text-left shadow-[var(--shadow-card)] transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-[var(--shadow-float)]"

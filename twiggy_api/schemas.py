@@ -120,6 +120,7 @@ class DishResponse(BaseModel):
 
 class RestaurantSummaryResponse(BaseModel):
     id: str
+    slug: Optional[str] = None
     name: str
     city: str
     cuisine: str
@@ -285,6 +286,16 @@ class CreateGroupOrderRequest(BaseModel):
 
     title: str = Field(default="Group Feast", min_length=1, max_length=160)
     restaurant_id: Optional[str] = Field(default=None, max_length=16)
+    allow_member_checkout: bool = Field(
+        default=True,
+        description="If true, any authenticated member in the room can preview and place the group order.",
+    )
+
+
+class UpdateGroupPermissionsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    allow_member_checkout: bool
 
 
 class AddGroupItemRequest(BaseModel):
@@ -318,6 +329,7 @@ class GroupOrderMemberSummary(BaseModel):
     member_user_id: str
     member_name: str
     member_diet: str
+    member_allergens: list[str] = Field(default_factory=list)
     item_count: int
     subtotal: int
 
@@ -329,10 +341,15 @@ class GroupOrderResponse(BaseModel):
     title: str
     city: str
     restaurant_id: Optional[str] = None
+    restaurant_slug: Optional[str] = None
     restaurant_name: Optional[str] = None
     restaurant_image_url: Optional[str] = None
     restaurant_is_open: Optional[bool] = None
     status: str
+    allow_member_checkout: bool = True
+    order_request_by_user_id: Optional[str] = None
+    order_request_by_name: Optional[str] = None
+    order_request_at: Optional[datetime] = None
     confirmation_id: Optional[str] = None
     placed_order_id: Optional[str] = None
     item_count: int
@@ -355,6 +372,7 @@ class GroupOrderPreviewResponse(BaseModel):
     confirmation_id: str
     expires_at: datetime
     restaurant_id: str
+    restaurant_slug: Optional[str] = None
     restaurant_name: str
     restaurant_image_url: Optional[str] = None
     members: list[GroupOrderMemberSummary]
@@ -400,6 +418,7 @@ class ContextSuggestedDish(BaseModel):
     dish_name: str
     image_url: Optional[str] = None
     restaurant_id: str
+    restaurant_slug: Optional[str] = None
     restaurant_name: str
     restaurant_image_url: Optional[str] = None
     cuisine: str

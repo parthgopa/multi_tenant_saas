@@ -51,10 +51,18 @@ function PartnerRoute({ children }: { children: React.ReactElement }) {
 
 function AuthRoute() {
   const { user, loading } = useAuth()
+  const location = useLocation()
 
   if (loading) return <WarmLoadingSplash />
   if (user) {
-    return <Navigate to={user.role === 'partner' ? '/partner' : '/explore'} replace />
+    if (user.role === 'partner') return <Navigate to="/partner" replace />
+    const params = new URLSearchParams(location.search)
+    const rawNext = params.get('next')
+    const safeNext =
+      rawNext && rawNext.startsWith('/') && !rawNext.startsWith('//') && !rawNext.startsWith('/auth')
+        ? rawNext
+        : '/explore'
+    return <Navigate to={safeNext} replace />
   }
   return <AuthPage />
 }

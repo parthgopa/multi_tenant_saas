@@ -79,6 +79,7 @@ export interface Dish {
 
 export interface RestaurantSummary {
   id: string
+  slug?: string | null
   name: string
   city: string
   cuisine: string
@@ -149,6 +150,7 @@ export interface OrderPreview {
   confirmation_id: string
   expires_at: string
   restaurant_id: string
+  restaurant_slug?: string | null
   restaurant_name: string
   restaurant_image_url?: string | null
   items: CartItem[]
@@ -228,6 +230,7 @@ export interface ContextSuggestedDish {
   dish_name: string
   image_url?: string | null
   restaurant_id: string
+  restaurant_slug?: string | null
   restaurant_name: string
   restaurant_image_url?: string | null
   cuisine: string
@@ -314,6 +317,7 @@ export interface GroupOrderMemberSummary {
   member_user_id: string
   member_name: string
   member_diet: string
+  member_allergens?: string[]
   item_count: number
   subtotal: number
 }
@@ -325,10 +329,15 @@ export interface GroupOrder {
   title: string
   city: string
   restaurant_id?: string | null
+  restaurant_slug?: string | null
   restaurant_name?: string | null
   restaurant_image_url?: string | null
   restaurant_is_open?: boolean | null
   status: 'OPEN' | 'PREVIEWED' | 'PLACED' | 'CANCELLED'
+  allow_member_checkout?: boolean
+  order_request_by_user_id?: string | null
+  order_request_by_name?: string | null
+  order_request_at?: string | null
   confirmation_id?: string | null
   placed_order_id?: string | null
   item_count: number
@@ -351,6 +360,7 @@ export interface GroupOrderPreview {
   confirmation_id: string
   expires_at: string
   restaurant_id: string
+  restaurant_slug?: string | null
   restaurant_name: string
   restaurant_image_url?: string | null
   members: GroupOrderMemberSummary[]

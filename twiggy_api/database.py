@@ -56,7 +56,14 @@ async def init_db() -> None:
         await conn.run_sync(Base.metadata.create_all)
         # Non-destructive additive column migrations for DB-stored WebP media URLs
         await conn.execute(text("ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS image_url VARCHAR(255);"))
+        await conn.execute(text("ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS slug VARCHAR(180);"))
+        await conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_restaurants_slug ON restaurants (slug);"))
         await conn.execute(text("ALTER TABLE dishes ADD COLUMN IF NOT EXISTS image_url VARCHAR(255);"))
+        # Non-destructive additive columns for Group Order member checkout permission & request-to-order
+        await conn.execute(text("ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS allow_member_checkout BOOLEAN NOT NULL DEFAULT TRUE;"))
+        await conn.execute(text("ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS order_request_by_user_id VARCHAR(36);"))
+        await conn.execute(text("ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS order_request_by_name VARCHAR(160);"))
+        await conn.execute(text("ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS order_request_at TIMESTAMPTZ;"))
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

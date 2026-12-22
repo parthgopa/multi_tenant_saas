@@ -33,6 +33,18 @@ router = APIRouter(prefix="/api", tags=["Restaurants & Menus"])
 _NUMBER_RE = re.compile(r"\b(\d{1,3})\b")
 
 
+async def _resolve_restaurant(db: AsyncSession, identifier: str) -> Optional[Restaurant]:
+    """Resolve a restaurant cleanly by either SEO slug (e.g. 'dosa-point-38-mumbai') or exact ID ('R038')."""
+    raw = identifier.strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    rest = (await db.execute(select(Restaurant).where(Restaurant.slug == low))).scalar_one_or_none()
+    if rest is not None:
+        return rest
+    return (await db.execute(select(Restaurant).where(Restaurant.id == raw.upper()))).scalar_one_or_none()
+
+
 def _resolve_user_coords(user: Optional[TwiggyUser], city: Optional[str]) -> tuple[float, float]:
     if user is not None:
         if city and normalize_city(city) != user.city:
@@ -321,6 +333,7 @@ async def search_restaurants(
 
         summary = RestaurantSummaryResponse(
             id=rest.id,
+            slug=rest.slug,
             name=rest.name,
             city=rest.city,
             cuisine=rest.cuisine,
@@ -409,12 +422,11 @@ async def get_restaurant(
     user: Optional[TwiggyUser] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ) -> RestaurantSummaryResponse:
-    rid = restaurant_id.strip().upper()
-    rest = (await db.execute(select(Restaurant).where(Restaurant.id == rid))).scalar_one_or_none()
+    rest = await _resolve_restaurant(db, restaurant_id)
     if rest is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Restaurant '{rid}' not found.")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Restaurant '{restaurant_id}' not found.")
 
-    dishes = list((await db.execute(select(Dish).where(Dish.restaurant_id == rid))).scalars().all())
+    dishes = list((await db.execute(select(Dish).where(Dish.restaurant_id == rest.id))).scalars().all())
     user_lat, user_lng = _resolve_user_coords(user, rest.city)
     min_prep = min((d.prep_minutes for d in dishes), default=15)
     dist_km, travel_min, est_eta = estimate_eta(
@@ -426,6 +438,7 @@ async def get_restaurant(
     )
     return RestaurantSummaryResponse(
         id=rest.id,
+        slug=rest.slug,
         name=rest.name,
         city=rest.city,
         cuisine=rest.cuisine,
@@ -460,12 +473,11 @@ async def get_restaurant_menu(
     user: Optional[TwiggyUser] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ) -> RestaurantMenuResponse:
-    rid = restaurant_id.strip().upper()
-    rest = (await db.execute(select(Restaurant).where(Restaurant.id == rid))).scalar_one_or_none()
+    rest = await _resolve_restaurant(db, restaurant_id)
     if rest is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Restaurant '{rid}' not found.")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Restaurant '{restaurant_id}' not found.")
 
-    stmt = select(Dish).where(Dish.restaurant_id == rid).order_by(Dish.id.asc())
+    stmt = select(Dish).where(Dish.restaurant_id == rest.id).order_by(Dish.id.asc())
     if veg_type:
         stmt = stmt.where(Dish.veg_type == veg_type)
     if jain_only:
@@ -501,6 +513,7 @@ async def get_restaurant_menu(
 
     summary = RestaurantSummaryResponse(
         id=rest.id,
+        slug=rest.slug,
         name=rest.name,
         city=rest.city,
         cuisine=rest.cuisine,

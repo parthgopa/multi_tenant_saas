@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
+  HiMiniBellAlert,
   HiMiniCheckCircle,
   HiMiniClipboardDocument,
   HiMiniExclamationTriangle,
@@ -10,11 +11,12 @@ import {
   HiMiniUserGroup,
   HiMiniXCircle,
 } from 'react-icons/hi2'
-import { TbArrowRight, TbClock, TbLoader2, TbReceipt } from 'react-icons/tb'
+import { TbArrowRight, TbClock, TbExternalLink, TbLoader2, TbReceipt } from 'react-icons/tb'
 import { CustomerShell } from '../components/layout/CustomerShell'
 import { OrderConfirmModal } from '../components/layout/OrderConfirmModal'
-import { Badge, DietBadge, VegIndicator } from '../components/ui/Badge'
+import { AllergenBadge, Badge, DietBadge, VegIndicator } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
+import { Chip } from '../components/ui/Chip'
 import { ConfirmDialog } from '../components/ui/ConfirmDialog'
 import { FoodThumb } from '../components/ui/FoodThumb'
 import type { ToastMessage } from '../components/ui/Toast'
@@ -22,9 +24,11 @@ import { useAuth } from '../context/AuthContext'
 import { ApiError, apiRequest } from '../lib/api'
 import {
   buildWsUrl,
+  formatAllergenLabel,
   formatDietLabel,
   formatEta,
   formatINR,
+  formatRelativeTime,
   formatTimeShort,
 } from '../lib/format'
 import type {
@@ -45,6 +49,7 @@ function mapGroupPreviewToOrderPreview(gp: GroupOrderPreview): OrderPreview {
     expires_at: gp.expires_at,
     restaurant_id: gp.restaurant_id,
     restaurant_name: gp.restaurant_name,
+    restaurant_image_url: gp.restaurant_image_url,
     items: gp.items.map((it) => ({
       dish_id: it.dish_id,
       dish_name: `${it.dish_name} (${it.member_name.split(' ')[0]})`,
@@ -67,8 +72,23 @@ function mapGroupPreviewToOrderPreview(gp: GroupOrderPreview): OrderPreview {
     requires_high_value_confirm: gp.requires_high_value_confirm,
     high_value_threshold_inr: gp.high_value_threshold_inr,
     warnings: gp.warnings,
-    restaurant_image_url: gp.restaurant_image_url,
   }
+}
+
+/** Extract GRP-XXXXXX whether the user pasted a bare room code or a full invite URL. */
+function extractRoomCode(raw: string): string {
+  const trimmed = raw.trim().toUpperCase()
+  const urlMatch = trimmed.match(/GRP-[A-Z0-9]{4,12}/)
+  if (urlMatch) return urlMatch[0]
+  return trimmed
+}
+
+function friendlyGuardrailTitle(code: string): string {
+  if (code === 'ALLERGEN_BLOCKED') return 'Blocked for your allergen safety'
+  if (code === 'DIET_VIOLATION') return 'Doesn’t match your dietary profile'
+  if (code === 'DIFFERENT_RESTAURANT_IN_CART') return 'Locked to another restaurant'
+  if (code === 'RESTAURANT_CLOSED') return 'Restaurant is currently closed'
+  return 'Couldn’t add this dish'
 }
 
 export default function GroupOrderPage() {
@@ -83,8 +103,11 @@ export default function GroupOrderPage() {
 
   // Landing view state (/group)
   const [newTitle, setNewTitle] = useState('')
+  const [allowMemberCheckout, setAllowMemberCheckout] = useState(true)
   const [joinCode, setJoinCode] = useState('')
   const [creating, setCreating] = useState(false)
+  const [myGroups, setMyGroups] = useState<GroupOrder[]>([])
+  const [loadingMyGroups, setLoadingMyGroups] = useState(false)
 
   // Active room state (/group/:code)
   const [group, setGroup] = useState<GroupOrder | null>(null)
@@ -95,6 +118,7 @@ export default function GroupOrderPage() {
   const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([])
   const [selectedRestId, setSelectedRestId] = useState<string>('')
   const [menuDishes, setMenuDishes] = useState<Dish[]>([])
+  const [dishFilter, setDishFilter] = useState<'all' | 'safe'>('all')
   const [loadingDishes, setLoadingDishes] = useState(false)
   const [busyDishId, setBusyDishId] = useState<string | null>(null)
   const [busyItemId, setBusyItemId] = useState<number | null>(null)
@@ -105,11 +129,37 @@ export default function GroupOrderPage() {
     alternatives: SafeAlternative[]
   } | null>(null)
 
-  // Host preview/place state
+  // Host/member checkout & permission state
   const [previewLoading, setPreviewLoading] = useState(false)
   const [placeLoading, setPlaceLoading] = useState(false)
   const [cancelLoading, setCancelLoading] = useState(false)
+  const [permLoading, setPermLoading] = useState(false)
+  const [requestOrderLoading, setRequestOrderLoading] = useState(false)
   const [activePreview, setActivePreview] = useState<OrderPreview | null>(null)
+
+  const redirectToAuthWithNext = useCallback(
+    (targetPath?: string) => {
+      const next = targetPath || (routeCode ? `/group/${routeCode.trim().toUpperCase()}` : '/group')
+      navigate(`/auth?next=${encodeURIComponent(next)}`)
+    },
+    [navigate, routeCode],
+  )
+
+  const loadMyGroups = useCallback(async () => {
+    if (!token) {
+      setMyGroups([])
+      return
+    }
+    setLoadingMyGroups(true)
+    try {
+      const list = await apiRequest<GroupOrder[]>('/api/group-orders')
+      setMyGroups(Array.isArray(list) ? list : [])
+    } catch {
+      setMyGroups([])
+    } finally {
+      setLoadingMyGroups(false)
+    }
+  }, [token])
 
   const loadGroup = useCallback(async (code: string) => {
     setLoadingGroup(true)
@@ -133,10 +183,11 @@ export default function GroupOrderPage() {
     if (!routeCode) {
       setGroup(null)
       setGroupError(null)
+      void loadMyGroups()
       return
     }
     void loadGroup(routeCode)
-  }, [routeCode, loadGroup])
+  }, [routeCode, loadGroup, loadMyGroups])
 
   // Live WebSocket auto-refresh for /ws/group/{code}
   useEffect(() => {
@@ -150,18 +201,25 @@ export default function GroupOrderPage() {
       ws.onmessage = (event) => {
         if (closedByEffect) return
         try {
-          const payload = JSON.parse(event.data) as { type?: string; event?: string }
-          const kind = payload.type || payload.event || ''
+          const payload = JSON.parse(event.data) as {
+            type?: string
+            event?: string
+            data?: { message?: string; event_type?: string }
+          }
+          const kind = payload.data?.event_type || payload.type || payload.event || ''
           if (
             kind === 'group_updated' ||
             kind === 'group_order_placed' ||
-            kind === 'group_cancelled'
+            kind === 'group_cancelled' ||
+            kind === 'group_order_requested'
           ) {
             void loadGroup(normCode)
             if (kind === 'group_order_placed') {
-              showToast('success', 'Host placed the group order!')
+              showToast('success', 'The group order has been placed!')
             } else if (kind === 'group_cancelled') {
               showToast('info', 'This group order was cancelled.')
+            } else if (kind === 'group_order_requested' && payload.data?.message) {
+              showToast('info', payload.data.message)
             }
           }
         } catch {
@@ -231,17 +289,25 @@ export default function GroupOrderPage() {
     }
   }, [effectiveRestId])
 
+  const visibleDishes = useMemo(() => {
+    if (dishFilter === 'safe') return menuDishes.filter((d) => d.is_safe_for_user)
+    return menuDishes
+  }, [menuDishes, dishFilter])
+
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!user || !token) {
-      navigate('/auth')
+      redirectToAuthWithNext('/group')
       return
     }
     setCreating(true)
     try {
       const created = await apiRequest<GroupOrder>('/api/group-orders', {
         method: 'POST',
-        body: { title: newTitle.trim() || `${user.full_name.split(' ')[0]}'s Group Feast` },
+        body: {
+          title: newTitle.trim() || `${user.full_name.split(' ')[0]}'s Group Feast`,
+          allow_member_checkout: allowMemberCheckout,
+        },
       })
       showToast('success', `Room ${created.code} created!`)
       navigate(`/group/${created.code}`)
@@ -254,7 +320,7 @@ export default function GroupOrderPage() {
 
   const handleJoinRoom = (e: React.FormEvent) => {
     e.preventDefault()
-    const cleaned = joinCode.trim().toUpperCase()
+    const cleaned = extractRoomCode(joinCode)
     if (!cleaned) return
     navigate(`/group/${cleaned}`)
   }
@@ -274,7 +340,7 @@ export default function GroupOrderPage() {
     if (!group) return
     if (!user || !token) {
       showToast('info', 'Please sign in to add your safe dish.')
-      navigate('/auth')
+      redirectToAuthWithNext(`/group/${group.code}`)
       return
     }
     setBusyDishId(dishId)
@@ -296,10 +362,14 @@ export default function GroupOrderPage() {
           err.errorCode === 'DIET_VIOLATION' ||
           err.errorCode === 'SAFETY_BLOCKED'
         ) {
+          // Only show alternatives strictly from this locked restaurant (defense-in-depth)
+          const safeAlts = group.restaurant_id
+            ? err.safeAlternatives.filter((a) => a.restaurant_id === group.restaurant_id)
+            : err.safeAlternatives
           setGuardrailBlock({
             code: err.errorCode,
             message: err.message,
-            alternatives: err.safeAlternatives,
+            alternatives: safeAlts,
           })
         }
         showToast('error', err.message)
@@ -328,7 +398,54 @@ export default function GroupOrderPage() {
     }
   }
 
-  const handleHostPreview = async () => {
+  const handleToggleMemberCheckout = async () => {
+    if (!group) return
+    setPermLoading(true)
+    const next = !(group.allow_member_checkout ?? true)
+    try {
+      const updated = await apiRequest<GroupOrder>(
+        `/api/group-orders/${encodeURIComponent(group.code)}/permissions`,
+        {
+          method: 'PATCH',
+          body: { allow_member_checkout: next },
+        },
+      )
+      setGroup(updated)
+      showToast(
+        'success',
+        next
+          ? 'Any member can now place this group order.'
+          : 'Checkout is now restricted to host only.',
+      )
+    } catch (err) {
+      showToast('error', err instanceof ApiError ? err.message : 'Could not update permission.')
+    } finally {
+      setPermLoading(false)
+    }
+  }
+
+  const handleRequestHostToOrder = async () => {
+    if (!group) return
+    if (!user || !token) {
+      redirectToAuthWithNext(`/group/${group.code}`)
+      return
+    }
+    setRequestOrderLoading(true)
+    try {
+      const updated = await apiRequest<GroupOrder>(
+        `/api/group-orders/${encodeURIComponent(group.code)}/request-order`,
+        { method: 'POST' },
+      )
+      setGroup(updated)
+      showToast('success', 'Request sent! The host has been notified.')
+    } catch (err) {
+      showToast('error', err instanceof ApiError ? err.message : 'Could not send request.')
+    } finally {
+      setRequestOrderLoading(false)
+    }
+  }
+
+  const handlePreviewOrder = async () => {
     if (!group) return
     setPreviewLoading(true)
     try {
@@ -344,7 +461,7 @@ export default function GroupOrderPage() {
     }
   }
 
-  const handleHostPlace = async (highValueConfirmed: boolean) => {
+  const handlePlaceOrder = async (highValueConfirmed: boolean) => {
     if (!group || !activePreview) return
     setPlaceLoading(true)
     try {
@@ -388,13 +505,20 @@ export default function GroupOrderPage() {
 
   // Landing view: /group
   if (!routeCode) {
+    const activeRooms = myGroups.filter(
+      (g) => !g.is_expired && (g.status === 'OPEN' || g.status === 'PREVIEWED'),
+    )
+    const pastRooms = myGroups.filter(
+      (g) => g.is_expired || g.status === 'PLACED' || g.status === 'CANCELLED',
+    )
+
     return (
       <CustomerShell
         toast={toast}
         onDismissToast={() => setToast(null)}
         onShowToast={showToast}
       >
-        <div className="mx-auto max-w-3xl px-4 py-12 sm:px-6">
+        <div className="mx-auto max-w-4xl px-4 py-10 sm:px-6 space-y-10">
           <div className="text-center">
             <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-primary/20 bg-surface-tint text-primary">
               <HiMiniUserGroup className="h-6 w-6" />
@@ -408,7 +532,7 @@ export default function GroupOrderPage() {
             </p>
           </div>
 
-          <div className="mt-10 grid grid-cols-1 gap-5 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
             <form
               onSubmit={(e) => void handleCreateRoom(e)}
               className="flex flex-col rounded-2xl border border-border-subtle bg-surface-elevated p-6 shadow-[var(--shadow-card)] space-y-4"
@@ -431,6 +555,24 @@ export default function GroupOrderPage() {
                   className="mt-1.5 w-full rounded-xl border border-border-subtle bg-surface px-3.5 py-2.5 text-[14px] font-normal text-on-surface placeholder:text-on-surface-muted/70 focus:border-primary focus:outline-none"
                 />
               </label>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-border-subtle bg-surface px-3.5 py-2.5 text-[12.5px]">
+                <input
+                  type="checkbox"
+                  checked={allowMemberCheckout}
+                  onChange={(e) => setAllowMemberCheckout(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-primary"
+                />
+                <span>
+                  <span className="font-semibold text-on-surface">
+                    Allow members to place the order
+                  </span>
+                  <span className="block text-[11.5px] text-on-surface-muted">
+                    When off, only you (host) can place the order and friends can click &ldquo;Ask Host to Order&rdquo;.
+                  </span>
+                </span>
+              </label>
+
               <Button type="submit" variant="primary" size="lg" loading={creating} className="mt-auto w-full">
                 <HiMiniPlus className="h-4 w-4" />
                 {user ? 'Start Group Room' : 'Sign In & Start Room'}
@@ -443,20 +585,20 @@ export default function GroupOrderPage() {
             >
               <div>
                 <h2 className="font-headline text-[21px] font-semibold text-on-surface">
-                  Join by Room Code
+                  Join by Room Code or Link
                 </h2>
                 <p className="mt-1 text-[13px] text-on-surface-muted">
-                  Paste the invite code shared by your host (e.g. GRP-A1B2C3).
+                  Paste the invite code (e.g. GRP-A1B2C3) or the full group link shared by your host.
                 </p>
               </div>
               <label className="block text-[12px] font-semibold text-on-surface-muted">
-                Room Code
+                Room Code or Invite URL
                 <input
                   type="text"
                   value={joinCode}
-                  onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                  placeholder="GRP-XXXXXX"
-                  className="mt-1.5 w-full rounded-xl border border-border-subtle bg-surface px-3.5 py-2.5 font-mono text-[14px] uppercase text-on-surface placeholder:text-on-surface-muted/70 focus:border-primary focus:outline-none"
+                  onChange={(e) => setJoinCode(e.target.value)}
+                  placeholder="GRP-XXXXXX or https://.../group/GRP-XXXXXX"
+                  className="mt-1.5 w-full rounded-xl border border-border-subtle bg-surface px-3.5 py-2.5 font-mono text-[13.5px] text-on-surface placeholder:text-on-surface-muted/70 focus:border-primary focus:outline-none"
                 />
               </label>
               <Button
@@ -471,6 +613,113 @@ export default function GroupOrderPage() {
               </Button>
             </form>
           </div>
+
+          {/* Saved PostgreSQL Group Orders (fixes missing rooms after login/logout!) */}
+          {user && (
+            <section className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="font-headline text-[22px] font-semibold text-on-surface">
+                  My Group Orders
+                </h2>
+                <span className="font-mono text-[12px] text-on-surface-muted">
+                  {myGroups.length} saved
+                </span>
+              </div>
+
+              {loadingMyGroups ? (
+                <div className="flex justify-center py-8">
+                  <TbLoader2 className="h-5 w-5 animate-spin text-primary" />
+                </div>
+              ) : myGroups.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-border-strong bg-surface-elevated p-8 text-center text-[13px] text-on-surface-muted">
+                  No group orders yet. Create a room or paste an invite link above to get started!
+                </div>
+              ) : (
+                <div className="space-y-5">
+                  {activeRooms.length > 0 && (
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      {activeRooms.map((g) => (
+                        <button
+                          key={g.code}
+                          type="button"
+                          onClick={() => navigate(`/group/${g.code}`)}
+                          className="group flex flex-col gap-2 rounded-2xl border border-primary/25 bg-surface-elevated p-4 text-left shadow-[var(--shadow-card)] transition hover:-translate-y-0.5 hover:border-primary/50"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <Badge variant="primary" mono>
+                                {g.status}
+                              </Badge>
+                              <Badge variant="oat" mono>
+                                {g.code}
+                              </Badge>
+                            </div>
+                            <Badge variant={g.host_user_id === user.id ? 'success' : 'default'}>
+                              {g.host_user_id === user.id ? 'Host' : 'Joined'}
+                            </Badge>
+                          </div>
+                          <h3 className="font-headline text-[18px] font-semibold text-on-surface group-hover:text-primary">
+                            {g.title}
+                          </h3>
+                          <p className="text-[12.5px] text-on-surface-muted">
+                            {g.restaurant_name || 'Pick a kitchen'} · {g.members.length}{' '}
+                            {g.members.length === 1 ? 'member' : 'members'} · {g.item_count} item(s)
+                          </p>
+                          <div className="mt-1 flex items-center justify-between border-t border-border-subtle/70 pt-2 text-[12px]">
+                            <span className="font-mono font-semibold text-on-surface tabular-nums">
+                              {formatINR(g.total_amount)}
+                            </span>
+                            <span className="inline-flex items-center gap-1 font-semibold text-primary">
+                              Open Room
+                              <TbArrowRight className="h-3.5 w-3.5" />
+                            </span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {pastRooms.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-on-surface-muted">
+                        Past &amp; Expired Rooms
+                      </p>
+                      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                        {pastRooms.map((g) => (
+                          <button
+                            key={g.code}
+                            type="button"
+                            onClick={() => navigate(`/group/${g.code}`)}
+                            className="flex items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface-elevated px-4 py-3 text-left transition hover:border-border-strong"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-[13.5px] font-semibold text-on-surface">
+                                {g.title}
+                              </p>
+                              <p className="text-[11.5px] text-on-surface-muted">
+                                {g.code} · {g.restaurant_name || g.city} · {formatRelativeTime(g.updated_at)}
+                              </p>
+                            </div>
+                            <Badge
+                              variant={
+                                g.status === 'PLACED'
+                                  ? 'success'
+                                  : g.status === 'CANCELLED'
+                                    ? 'error'
+                                    : 'oat'
+                              }
+                            >
+                              {g.is_expired && g.status === 'OPEN' ? 'EXPIRED' : g.status}
+                            </Badge>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
         </div>
       </CustomerShell>
     )
@@ -478,6 +727,8 @@ export default function GroupOrderPage() {
 
   // Active room view: /group/:code
   const isHost = Boolean(user && group && user.id === group.host_user_id)
+  const memberCheckoutAllowed = Boolean(group?.allow_member_checkout ?? true)
+  const canCheckout = Boolean(user && (isHost || memberCheckoutAllowed))
   const isMutable = Boolean(
     group && !group.is_expired && (group.status === 'OPEN' || group.status === 'PREVIEWED'),
   )
@@ -536,13 +787,26 @@ export default function GroupOrderPage() {
                 <h1 className="font-display text-[28px] font-semibold leading-tight text-on-surface">
                   {group.title}
                 </h1>
-                <p className="text-[13px] text-on-surface-muted">
-                  {group.city}
-                  {group.restaurant_name ? ` · Locked to ${group.restaurant_name}` : ' · Pick any open kitchen'}
-                  {' · '}
-                  <span className="font-mono tabular-nums">{group.members.length}</span>{' '}
-                  {group.members.length === 1 ? 'member' : 'members'}
-                </p>
+                <div className="flex flex-wrap items-center gap-1.5 text-[13px] text-on-surface-muted">
+                  <span>{group.city}</span>
+                  <span>·</span>
+                  {group.restaurant_name ? (
+                    <a
+                      href={`/restaurants/${encodeURIComponent(group.restaurant_slug || group.restaurant_id || '')}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-primary hover:underline"
+                    >
+                      Locked to {group.restaurant_name}
+                      <TbExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  ) : (
+                    <span>Pick any open kitchen</span>
+                  )}
+                  <span>·</span>
+                  <span className="font-mono tabular-nums">{group.members.length}</span>
+                  <span>{group.members.length === 1 ? 'member' : 'members'}</span>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -551,20 +815,41 @@ export default function GroupOrderPage() {
                   Copy Invite Link
                 </Button>
                 {!user && (
-                  <Button variant="primary" size="sm" onClick={() => navigate('/auth')}>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => redirectToAuthWithNext(`/group/${group.code}`)}
+                  >
                     Sign In to Add Dishes
                   </Button>
                 )}
               </div>
             </header>
 
+            {/* Live "Ask Host to Order" Notification Banner */}
+            {isHost && isMutable && group.order_request_by_name && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/35 bg-surface-tint px-4 py-3 text-[13px] text-on-surface">
+                <span className="inline-flex items-center gap-2 font-semibold">
+                  <HiMiniBellAlert className="h-4.5 w-4.5 text-primary shrink-0" />
+                  {group.order_request_by_name} is ready and asked you to place the order!
+                </span>
+                <Button variant="primary" size="sm" onClick={() => void handlePreviewOrder()}>
+                  Review &amp; Place Now
+                </Button>
+              </div>
+            )}
+
             {!user && isMutable && (
-              <div className="flex items-center justify-between gap-3 rounded-2xl border border-primary/25 bg-surface-tint px-4 py-3 text-[13px] text-on-surface">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/25 bg-surface-tint px-4 py-3 text-[13px] text-on-surface">
                 <span className="inline-flex items-center gap-2">
                   <HiMiniShieldCheck className="h-4 w-4 shrink-0 text-primary" />
-                  Viewing public room preview. Sign in so Genie can enforce your personal diet &amp; allergen guardrails.
+                  Viewing public room preview. Sign in to return straight to this room with your personal diet &amp; allergen guardrails.
                 </span>
-                <Button variant="primary" size="sm" onClick={() => navigate('/auth')}>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => redirectToAuthWithNext(`/group/${group.code}`)}
+                >
                   Sign In
                 </Button>
               </div>
@@ -605,8 +890,8 @@ export default function GroupOrderPage() {
                             key={member.member_user_id}
                             className="overflow-hidden rounded-xl border border-border-subtle bg-surface"
                           >
-                            <div className="flex items-center justify-between border-b border-border-subtle/70 bg-surface-oat/50 px-3.5 py-2">
-                              <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle/70 bg-surface-oat/50 px-3.5 py-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[13.5px] font-semibold text-on-surface">
                                   {member.member_name}
                                   {member.member_user_id === group.host_user_id && (
@@ -616,6 +901,9 @@ export default function GroupOrderPage() {
                                   )}
                                 </span>
                                 <Badge variant="success">{formatDietLabel(member.member_diet)}</Badge>
+                                {(member.member_allergens ?? []).map((a) => (
+                                  <AllergenBadge key={a} allergen={a} />
+                                ))}
                               </div>
                               <span className="font-mono text-[13px] font-semibold tabular-nums text-on-surface">
                                 {formatINR(member.subtotal)}
@@ -708,22 +996,55 @@ export default function GroupOrderPage() {
                       )}
                     </div>
 
-                    {/* Inline Guardrail Error + Safe Alternatives */}
+                    {/* Personal Active Guardrails Strip (unique per logged-in profile!) */}
+                    {user && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-success/25 bg-success-container/40 px-3.5 py-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+                          <HiMiniShieldCheck className="h-4 w-4 text-success shrink-0" />
+                          <span className="font-semibold text-on-surface">Your guardrails:</span>
+                          <Badge variant="success">{formatDietLabel(user.diet)}</Badge>
+                          {user.allergens && user.allergens.length > 0 ? (
+                            user.allergens.map((a) => (
+                              <AllergenBadge key={a} allergen={a} />
+                            ))
+                          ) : (
+                            <span className="text-[11.5px] text-on-surface-muted">No allergen blocks</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <Chip
+                            active={dishFilter === 'all'}
+                            onClick={() => setDishFilter('all')}
+                          >
+                            All
+                          </Chip>
+                          <Chip
+                            active={dishFilter === 'safe'}
+                            tone="success"
+                            onClick={() => setDishFilter('safe')}
+                          >
+                            Safe for Me
+                          </Chip>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Friendly Guardrail Block + Same-Restaurant Safe Alternatives */}
                     {guardrailBlock && (
                       <div className="space-y-2.5 rounded-xl border border-error/30 bg-error-container p-3.5 text-[12.5px] text-on-error-container">
                         <div className="flex items-start gap-2">
                           <HiMiniExclamationTriangle className="mt-0.5 h-4 w-4 shrink-0 text-error" />
                           <div>
-                            <p className="font-mono text-[11px] font-semibold">
-                              {guardrailBlock.code}
+                            <p className="font-semibold">
+                              {friendlyGuardrailTitle(guardrailBlock.code)}
                             </p>
                             <p className="mt-0.5">{guardrailBlock.message}</p>
                           </div>
                         </div>
-                        {guardrailBlock.alternatives.length > 0 && (
+                        {guardrailBlock.alternatives.length > 0 ? (
                           <div className="rounded-lg border border-border-subtle bg-surface-elevated p-2.5 text-on-surface space-y-1.5">
                             <p className="text-[11px] font-semibold text-success">
-                              Safe Alternatives
+                              Safe alternatives at {group.restaurant_name || 'this restaurant'}
                             </p>
                             {guardrailBlock.alternatives.map((alt) => (
                               <div
@@ -744,6 +1065,12 @@ export default function GroupOrderPage() {
                               </div>
                             ))}
                           </div>
+                        ) : (
+                          group.restaurant_name && (
+                            <p className="text-[11.5px] opacity-90">
+                              No other dishes from {group.restaurant_name} match your exact diet/allergen profile.
+                            </p>
+                          )
                         )}
                       </div>
                     )}
@@ -752,9 +1079,13 @@ export default function GroupOrderPage() {
                       <div className="flex justify-center py-6">
                         <TbLoader2 className="h-5 w-5 animate-spin text-primary" />
                       </div>
+                    ) : visibleDishes.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-border-strong bg-surface p-6 text-center text-[13px] text-on-surface-muted">
+                        No dishes from this kitchen match your {user ? formatDietLabel(user.diet) : ''} filter.
+                      </div>
                     ) : (
                       <div className="space-y-2 max-h-96 overflow-y-auto pr-1 scrollbar-thin">
-                        {menuDishes.map((dish) => (
+                        {visibleDishes.map((dish) => (
                           <div
                             key={dish.id}
                             className={`flex items-center justify-between gap-3 rounded-xl border p-3 ${
@@ -779,6 +1110,14 @@ export default function GroupOrderPage() {
                                   vegType={dish.veg_type}
                                   jainFriendly={dish.jain_friendly}
                                 />
+                                {dish.allergens.map((a) => (
+                                  <span
+                                    key={a}
+                                    className="rounded-full bg-surface-oat px-1.5 py-0.5 text-[10px] font-medium text-on-surface-muted"
+                                  >
+                                    {formatAllergenLabel(a)}
+                                  </span>
+                                ))}
                               </div>
                               <p className="mt-0.5 font-mono text-[12px] tabular-nums text-on-surface-muted">
                                 {formatINR(dish.price)}
@@ -808,7 +1147,7 @@ export default function GroupOrderPage() {
                 )}
               </div>
 
-              {/* Right Column: Group Bill Summary + Host Controls */}
+              {/* Right Column: Group Bill Summary + Permissions + Checkout Controls */}
               <div className="lg:col-span-5">
                 <div className="sticky top-24 rounded-2xl border border-border-subtle bg-surface-elevated p-5 shadow-[var(--shadow-card)] space-y-4">
                   <div className="flex items-center justify-between">
@@ -825,7 +1164,7 @@ export default function GroupOrderPage() {
                     <div className="flex items-start gap-2 rounded-xl border border-warning/35 bg-warning-container p-3 text-[12px] text-on-warning-container">
                       <HiMiniExclamationTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
                       <span>
-                        Group total exceeds ₹2,000 — host will complete double-confirmation before placement.
+                        Group total exceeds ₹2,000 — double-confirmation is required before placement.
                       </span>
                     </div>
                   )}
@@ -865,6 +1204,34 @@ export default function GroupOrderPage() {
                     </div>
                   )}
 
+                  {/* Host Permission Toggle */}
+                  {isHost && isMutable && (
+                    <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface px-3.5 py-2.5 text-[12.5px]">
+                      <div>
+                        <p className="font-semibold text-on-surface">Allow members to place order</p>
+                        <p className="text-[11px] text-on-surface-muted">
+                          Let joined friends check out when ready
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={memberCheckoutAllowed}
+                        disabled={permLoading}
+                        onClick={() => void handleToggleMemberCheckout()}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+                          memberCheckoutAllowed ? 'bg-success' : 'bg-border-strong'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                            memberCheckoutAllowed ? 'translate-x-5.5' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </label>
+                  )}
+
                   {group.status === 'PLACED' && group.placed_order_id && (
                     <div className="rounded-xl border border-success/30 bg-success-container p-4 space-y-2 text-[13px] text-on-success-container">
                       <p className="flex items-center gap-1.5 font-semibold">
@@ -889,8 +1256,8 @@ export default function GroupOrderPage() {
                     </div>
                   )}
 
-                  {/* Host Controls (only visible to host) */}
-                  {isHost && isMutable && (
+                  {/* Checkout / Ask-Host Controls */}
+                  {isMutable && canCheckout && (
                     <div className="space-y-2 border-t border-border-subtle pt-4">
                       <Button
                         variant="primary"
@@ -898,27 +1265,42 @@ export default function GroupOrderPage() {
                         className="w-full"
                         disabled={group.item_count === 0}
                         loading={previewLoading}
-                        onClick={() => void handleHostPreview()}
+                        onClick={() => void handlePreviewOrder()}
                       >
                         <TbReceipt className="h-4 w-4" />
                         Preview &amp; Place Group Order
                       </Button>
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        className="w-full"
-                        loading={cancelLoading}
-                        onClick={() => void handleHostCancel()}
-                      >
-                        Cancel Group
-                      </Button>
+                      {isHost && (
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          className="w-full"
+                          loading={cancelLoading}
+                          onClick={() => void handleHostCancel()}
+                        >
+                          Cancel Group
+                        </Button>
+                      )}
                     </div>
                   )}
 
-                  {!isHost && isMutable && (
-                    <p className="text-center text-[12px] text-on-surface-muted">
-                      Waiting for the group host to preview &amp; place the order.
-                    </p>
+                  {isMutable && !canCheckout && user && (
+                    <div className="space-y-2 border-t border-border-subtle pt-4 text-center">
+                      <p className="text-[12px] text-on-surface-muted">
+                        Only the host can place this order right now.
+                      </p>
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        className="w-full"
+                        disabled={group.item_count === 0}
+                        loading={requestOrderLoading}
+                        onClick={() => void handleRequestHostToOrder()}
+                      >
+                        <HiMiniBellAlert className="h-4 w-4 text-primary" />
+                        Ask Host to Order
+                      </Button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -932,7 +1314,7 @@ export default function GroupOrderPage() {
           preview={activePreview}
           loading={placeLoading}
           onClose={() => setActivePreview(null)}
-          onConfirm={handleHostPlace}
+          onConfirm={handlePlaceOrder}
         />
       )}
 

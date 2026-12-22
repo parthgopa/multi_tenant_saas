@@ -44,6 +44,7 @@ class Restaurant(Base):
     open_hours: Mapped[str] = mapped_column(String(32), nullable=False, default="10:00-23:00")
     is_open: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
     price_band: Mapped[int] = mapped_column(Integer, nullable=False, default=2, index=True)
+    slug: Mapped[Optional[str]] = mapped_column(String(180), nullable=True, unique=True, index=True)
     image_url: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     dishes: Mapped[list["Dish"]] = relationship(
@@ -521,6 +522,10 @@ class GroupOrder(Base):
         ForeignKey("food_orders.id", ondelete="SET NULL"),
         nullable=True,
     )
+    allow_member_checkout: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    order_request_by_user_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    order_request_by_name: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    order_request_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(

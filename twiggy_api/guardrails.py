@@ -202,22 +202,25 @@ def check_diet_compatibility(
     dish_veg_type: str,
     dish_jain_friendly: bool,
 ) -> Optional[str]:
-    """Enforce strict diet compatibility matrix. Returns violation message or None."""
+    """Enforce strict diet compatibility matrix. Returns user-friendly violation message or None."""
     diet = normalize_diet(user_diet)
     veg = (dish_veg_type or "").strip().lower()
 
     if diet == "jain":
-        if veg != "veg" or not dish_jain_friendly:
-            return (
-                f"Dish violates Jain diet (veg_type='{veg}', jain_friendly={dish_jain_friendly}). "
-                "Jain users can only order vegetarian Jain-friendly dishes."
-            )
+        if veg == "egg":
+            return "Contains egg — not allowed on your Jain profile."
+        if veg == "nonveg":
+            return "Contains meat or seafood — not allowed on your Jain profile."
+        if not dish_jain_friendly:
+            return "Not Jain-friendly (may contain onion, garlic, or root vegetables)."
     elif diet == "veg":
+        if veg == "egg":
+            return "Contains egg — your profile is set to Vegetarian."
         if veg != "veg":
-            return f"Dish violates vegetarian diet (veg_type='{veg}')."
+            return "Non-vegetarian dish — your profile is set to Vegetarian."
     elif diet == "eggetarian":
         if veg not in ("veg", "egg"):
-            return f"Dish violates eggetarian diet (veg_type='{veg}')."
+            return "Contains meat or seafood — your profile is set to Eggetarian."
     # nonveg allows veg, egg, nonveg
     return None
 
@@ -312,6 +315,7 @@ async def find_safe_alternatives(
     restaurant_id: str,
     exclude_dish_id: str,
     limit: int = 3,
+    same_restaurant_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Suggest up to `limit` safe alternative dishes from the same open restaurant (or same city)."""
     stmt = (
@@ -352,8 +356,8 @@ async def find_safe_alternatives(
             if len(alternatives) >= limit:
                 return alternatives
 
-    # Fallback: safe dishes in the user's city if the target restaurant is closed or has none
-    if len(alternatives) < limit:
+    # Fallback: safe dishes in the user's city ONLY when cross-restaurant suggestions are allowed
+    if not same_restaurant_only and len(alternatives) < limit:
         city_stmt = (
             select(Dish, Restaurant)
             .join(Restaurant, Dish.restaurant_id == Restaurant.id)

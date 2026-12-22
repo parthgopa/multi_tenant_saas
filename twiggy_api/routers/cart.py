@@ -215,15 +215,20 @@ async def add_to_cart(
 
     if existing_items and cart.restaurant_id and cart.restaurant_id != rest.id:
         if not req.replace_cart:
+            curr_rest = (
+                await db.execute(select(Restaurant.name).where(Restaurant.id == cart.restaurant_id))
+            ).scalar_one_or_none()
+            curr_name = curr_rest or "another restaurant"
             raise GuardrailError(
                 error_code="DIFFERENT_RESTAURANT_IN_CART",
                 message=(
-                    f"Your cart currently has items from restaurant {cart.restaurant_id}. "
-                    f"Clear cart or set replace_cart=true to switch to {rest.name} ({rest.id})."
+                    f"Your cart already has items from {curr_name}. "
+                    f"Replace your cart with dishes from {rest.name}?"
                 ),
                 status_code=status.HTTP_409_CONFLICT,
                 details={
                     "current_restaurant_id": cart.restaurant_id,
+                    "current_restaurant_name": curr_name,
                     "requested_restaurant_id": rest.id,
                     "requested_restaurant_name": rest.name,
                 },

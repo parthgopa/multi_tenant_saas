@@ -105,13 +105,16 @@ async def get_restaurant_reviews(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Return reviews, average rating, sentiment breakdown, and top topics for a restaurant."""
-    rid = restaurant_id.strip().upper()
-    rest = (await db.execute(select(Restaurant).where(Restaurant.id == rid))).scalar_one_or_none()
+    raw = restaurant_id.strip()
+    rest = (await db.execute(select(Restaurant).where(Restaurant.slug == raw.lower()))).scalar_one_or_none()
+    if rest is None:
+        rest = (await db.execute(select(Restaurant).where(Restaurant.id == raw.upper()))).scalar_one_or_none()
     if rest is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Restaurant '{rid}' not found.",
+            detail=f"Restaurant '{raw}' not found.",
         )
+    rid = rest.id
 
     reviews = list(
         (

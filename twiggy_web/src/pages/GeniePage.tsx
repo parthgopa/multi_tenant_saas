@@ -857,7 +857,7 @@ export default function GeniePage() {
                   {weatherCtx.recommendations.slice(0, 4).map((rec) => (
                     <a
                       key={rec.dish_id}
-                      href={`/restaurants/${encodeURIComponent(rec.restaurant_id)}`}
+                      href={`/restaurants/${encodeURIComponent(rec.restaurant_slug || rec.restaurant_id)}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="flex items-center gap-3 rounded-2xl border border-border-subtle bg-surface-elevated p-2.5 text-left shadow-xs transition hover:border-primary/45 hover:bg-surface-tint"
