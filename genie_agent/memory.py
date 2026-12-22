@@ -1,8 +1,9 @@
-"""G2 Past-Order Preference Memory & Authenticated Profile Loader."""
+"""G2 Past-Order & Group-Order Preference Memory, Exact History Formatting & Visual Cards."""
 
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import Counter
 from typing import Any
 
@@ -13,74 +14,254 @@ if __package__:
 else:
     from auth import AuthUser, get_twiggy_api_url
 
-
-def summarize_preference_memory(orders: list[dict[str, Any]]) -> str:
-    """Summarize non-cancelled order history in O(N) into compact preference memory."""
-    if not isinstance(orders, list) or not orders:
-        return "No past orders yet."
-
-    dish_counts: Counter[str] = Counter()
-    restaurant_counts: Counter[str] = Counter()
-    order_count = 0
-    total_spend = 0
-
-    for order in orders:
-        if not isinstance(order, dict):
-            continue
-        status = str(order.get("status") or "").strip().upper()
-        if status == "CANCELLED":
-            continue
-
-        order_count += 1
-
-        raw_total = order.get("total_amount")
-        if isinstance(raw_total, (int, float)):
-            total_spend += int(round(raw_total))
-
-        restaurant_name = str(
-            order.get("restaurant_name") or order.get("restaurant_id") or ""
-        ).strip()
-        if restaurant_name:
-            restaurant_counts[restaurant_name] += 1
-
-        items = order.get("items") or []
-        if isinstance(items, list):
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                dish_name = str(item.get("dish_name") or item.get("name") or "").strip()
-                if not dish_name:
-                    continue
-                qty = item.get("quantity", 1)
-                safe_qty = int(qty) if isinstance(qty, (int, float)) and int(qty) > 0 else 1
-                dish_counts[dish_name] += safe_qty
-
-    if order_count == 0:
-        return "No past orders yet."
-
-    avg_spend = int(round(total_spend / order_count))
-    top_dishes = dish_counts.most_common(3)
-    top_restaurants = restaurant_counts.most_common(2)
-
-    parts: list[str] = [
-        f"Past non-cancelled orders: {order_count}",
-        f"Average spend: ₹{avg_spend}",
-    ]
-    if top_dishes:
-        dishes_str = ", ".join(f"{name} ({count}x)" for name, count in top_dishes)
-        parts.append(f'Top dishes ("your usual"): {dishes_str}')
-    if top_restaurants:
-        rests_str = ", ".join(
-            f"{name} ({count} {'order' if count == 1 else 'orders'})"
-            for name, count in top_restaurants
-        )
-        parts.append(f"Favorite restaurants: {rests_str}")
-
-    return " | ".join(parts) + "."
+_HISTORY_QUERY_RE = re.compile(
+    r"\b("
+    r"last\s+order|latest\s+order|recent\s+order|previous\s+order|past\s+order|"
+    r"order\s+history|my\s+orders?|what\s+did\s+i\s+order|what\s+i\s+ordered|"
+    r"group\s+order|group\s+orders|grp-[a-z0-9]+|shared\s+order|"
+    r"last\s+time|pichla\s+order|mera\s+order|mera\s+last"
+    r")\b",
+    re.IGNORECASE,
+)
 
 
-async def fetch_user_profile_and_memory(user: AuthUser) -> tuple[dict[str, Any], str]:
-    """Fetch user profile (`/api/auth/me`) and order history (`/api/orders`) gracefully."""
+def is_order_history_query(message: str) -> bool:
+    """Return True when the user is asking about past/recent orders or group orders."""
+    return bool(_HISTORY_QUERY_RE.search(message or ""))
+
+
+def summarize_preference_memory(
+    orders: list[dict[str, Any]],
+    group_orders: list[dict[str, Any]] | None = None,
+) -> str:
+    """Summarize preference aggregates + exact latest orders & group orders for Genie."""
+    sections: list[str] = []
+
+    if isinstance(orders, list) and orders:
+        dish_counts: Counter[str] = Counter()
+        restaurant_counts: Counter[str] = Counter()
+        order_count = 0
+        total_spend = 0
+
+        for order in orders:
+            if not isinstance(order, dict):
+                continue
+            status = str(order.get("status") or "").strip().upper()
+            if status == "CANCELLED":
+                continue
+
+            order_count += 1
+            raw_total = order.get("total_amount")
+            if isinstance(raw_total, (int, float)):
+                total_spend += int(round(raw_total))
+
+            restaurant_name = str(
+                order.get("restaurant_name") or order.get("restaurant_id") or ""
+            ).strip()
+            if restaurant_name:
+                restaurant_counts[restaurant_name] += 1
+
+            items = order.get("items") or []
+            if isinstance(items, list):
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    dish_name = str(item.get("dish_name") or item.get("name") or "").strip()
+                    if not dish_name:
+                        continue
+                    qty = item.get("quantity", 1)
+                    safe_qty = int(qty) if isinstance(qty, (int, float)) and int(qty) > 0 else 1
+                    dish_counts[dish_name] += safe_qty
+
+        if order_count > 0:
+            avg_spend = int(round(total_spend / order_count))
+            parts = [
+                f"Past non-cancelled orders: {order_count}",
+                f"Average spend: ₹{avg_spend}",
+            ]
+            top_dishes = dish_counts.most_common(3)
+            top_rests = restaurant_counts.most_common(2)
+            if top_dishes:
+                parts.append(
+                    'Top dishes ("your usual"): '
+                    + ", ".join(f"{name} ({count}x)" for name, count in top_dishes)
+                )
+            if top_rests:
+                parts.append(
+                    "Favorite restaurants: "
+                    + ", ".join(
+                        f"{name} ({count} {'order' if count == 1 else 'orders'})"
+                        for name, count in top_rests
+                    )
+                )
+            sections.append(" | ".join(parts) + ".")
+
+        # Exact latest 4 orders (so Genie NEVER claims exact order IDs/items are unavailable!)
+        recent_lines: list[str] = ["Recent Exact Orders (newest first):"]
+        for order in orders[:4]:
+            if not isinstance(order, dict):
+                continue
+            oid = str(order.get("order_id") or "")
+            rname = str(order.get("restaurant_name") or order.get("restaurant_id") or "")
+            st = str(order.get("status") or "")
+            tot = order.get("total_amount", 0)
+            items = order.get("items") or []
+            item_desc = ", ".join(
+                f"{it.get('quantity', 1)}x {it.get('dish_name', 'Item')} (₹{it.get('line_total', 0)})"
+                for it in items[:5]
+                if isinstance(it, dict)
+            )
+            recent_lines.append(
+                f"- {oid} | {rname} | Status: {st} | Total: ₹{tot} | Items: {item_desc or 'none'}"
+            )
+        sections.append("\n".join(recent_lines))
+    else:
+        sections.append("No past orders yet.")
+
+    if isinstance(group_orders, list) and group_orders:
+        g_lines: list[str] = ["Recent Group Orders (hosted or joined, newest first):"]
+        for g in group_orders[:4]:
+            if not isinstance(g, dict):
+                continue
+            code = str(g.get("code") or "")
+            title = str(g.get("title") or "Group Order")
+            st = str(g.get("status") or "")
+            rname = str(g.get("restaurant_name") or g.get("city") or "No kitchen yet")
+            tot = g.get("total_amount", 0)
+            placed_oid = g.get("placed_order_id") or ""
+            members = g.get("members") or []
+            m_count = len(members) if isinstance(members, list) else 0
+            items = g.get("items") or []
+            item_desc = ", ".join(
+                f"{it.get('quantity', 1)}x {it.get('dish_name', 'Item')} ({str(it.get('member_name') or '').split(' ')[0]})"
+                for it in items[:6]
+                if isinstance(it, dict)
+            )
+            placed_note = f" | Placed Order ID: {placed_oid}" if placed_oid else ""
+            g_lines.append(
+                f"- {code} \"{title}\" | {rname} | Status: {st} | Members: {m_count} | Total: ₹{tot}{placed_note} | Items: {item_desc or 'none'}"
+            )
+        sections.append("\n".join(g_lines))
+
+    return "\n\n".join(sections)
+
+
+def build_history_cards(
+    message: str,
+    orders: list[dict[str, Any]],
+    group_orders: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Build compact visual cards (with real WebP DB image_url) when user asks about past/group orders."""
+    if not is_order_history_query(message):
+        return []
+
+    low = (message or "").lower()
+    wants_group = "group" in low or "grp-" in low or "shared" in low
+    cards: list[dict[str, Any]] = []
+
+    if wants_group and group_orders:
+        for g in group_orders[:3]:
+            if not isinstance(g, dict):
+                continue
+            cards.append(
+                {
+                    "kind": "group_order",
+                    "id": str(g.get("code") or ""),
+                    "title": str(g.get("title") or "Group Order"),
+                    "restaurant_name": str(g.get("restaurant_name") or g.get("city") or ""),
+                    "restaurant_slug": g.get("restaurant_slug"),
+                    "restaurant_image_url": g.get("restaurant_image_url"),
+                    "status": str(g.get("status") or ""),
+                    "total_amount": int(g.get("total_amount") or 0),
+                    "placed_order_id": g.get("placed_order_id"),
+                    "member_count": len(g.get("members") or []),
+                    "created_at": str(g.get("updated_at") or g.get("created_at") or ""),
+                    "items": [
+                        {
+                            "dish_id": str(it.get("dish_id") or ""),
+                            "dish_name": str(it.get("dish_name") or ""),
+                            "quantity": int(it.get("quantity") or 1),
+                            "line_total": int(it.get("line_total") or 0),
+                            "image_url": it.get("image_url"),
+                            "member_name": str(it.get("member_name") or ""),
+                        }
+                        for it in (g.get("items") or [])[:6]
+                        if isinstance(it, dict)
+                    ],
+                }
+            )
+    else:
+        for o in (orders or [])[:2]:
+            if not isinstance(o, dict):
+                continue
+            oid = str(o.get("order_id") or "")
+            linked_group = next(
+                (g for g in (group_orders or []) if isinstance(g, dict) and g.get("placed_order_id") == oid),
+                None,
+            )
+            cards.append(
+                {
+                    "kind": "group_order" if linked_group else "order",
+                    "id": oid,
+                    "group_code": str(linked_group.get("code")) if linked_group else None,
+                    "title": str(linked_group.get("title")) if linked_group else str(o.get("restaurant_name") or ""),
+                    "restaurant_name": str(o.get("restaurant_name") or ""),
+                    "restaurant_image_url": o.get("restaurant_image_url"),
+                    "status": str(o.get("status") or ""),
+                    "total_amount": int(o.get("total_amount") or 0),
+                    "member_count": len(linked_group.get("members") or []) if linked_group else None,
+                    "created_at": str(o.get("created_at") or ""),
+                    "items": [
+                        {
+                            "dish_id": str(it.get("dish_id") or ""),
+                            "dish_name": str(it.get("dish_name") or ""),
+                            "quantity": int(it.get("quantity") or 1),
+                            "line_total": int(it.get("line_total") or 0),
+                            "image_url": it.get("image_url"),
+                        }
+                        for it in (o.get("items") or [])[:6]
+                        if isinstance(it, dict)
+                    ],
+                }
+            )
+        if not cards and group_orders:
+            # Show latest active/placed group order if user has no solo orders yet
+            g = group_orders[0]
+            if isinstance(g, dict):
+                cards.append(
+                    {
+                        "kind": "group_order",
+                        "id": str(g.get("code") or ""),
+                        "group_code": str(g.get("code") or ""),
+                        "title": str(g.get("title") or "Group Order"),
+                        "restaurant_name": str(g.get("restaurant_name") or g.get("city") or ""),
+                        "restaurant_image_url": g.get("restaurant_image_url"),
+                        "status": str(g.get("status") or ""),
+                        "total_amount": int(g.get("total_amount") or 0),
+                        "placed_order_id": g.get("placed_order_id"),
+                        "member_count": len(g.get("members") or []),
+                        "created_at": str(g.get("updated_at") or g.get("created_at") or ""),
+                        "items": [
+                            {
+                                "dish_id": str(it.get("dish_id") or ""),
+                                "dish_name": str(it.get("dish_name") or ""),
+                                "quantity": int(it.get("quantity") or 1),
+                                "line_total": int(it.get("line_total") or 0),
+                                "image_url": it.get("image_url"),
+                                "member_name": str(it.get("member_name") or ""),
+                            }
+                            for it in (g.get("items") or [])[:6]
+                            if isinstance(it, dict)
+                        ],
+                    }
+                )
+    return cards
+
+
+async def fetch_user_profile_and_memory(
+    user: AuthUser,
+) -> tuple[dict[str, Any], str, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Fetch user profile (`/api/auth/me`), order history (`/api/orders`), and group orders (`/api/group-orders`)."""
     fallback_profile: dict[str, Any] = {
         "id": user.user_id,
         "email": user.email,
@@ -92,7 +273,8 @@ async def fetch_user_profile_and_memory(user: AuthUser) -> tuple[dict[str, Any],
         "address": f"{user.city} (profile default)",
         "budget": None,
     }
-    memory_summary = "No past orders yet."
+    orders_data: list[dict[str, Any]] = []
+    groups_data: list[dict[str, Any]] = []
 
     headers = {"Authorization": f"Bearer {user.token}"}
     try:
@@ -101,9 +283,10 @@ async def fetch_user_profile_and_memory(user: AuthUser) -> tuple[dict[str, Any],
             headers=headers,
             timeout=8.0,
         ) as client:
-            me_result, orders_result = await asyncio.gather(
+            me_result, orders_result, groups_result = await asyncio.gather(
                 client.get("/api/auth/me"),
                 client.get("/api/orders"),
+                client.get("/api/group-orders"),
                 return_exceptions=True,
             )
 
@@ -117,15 +300,24 @@ async def fetch_user_profile_and_memory(user: AuthUser) -> tuple[dict[str, Any],
 
         if isinstance(orders_result, httpx.Response) and orders_result.is_success:
             try:
-                orders_data = orders_result.json()
-                if isinstance(orders_data, list):
-                    memory_summary = summarize_preference_memory(orders_data)
+                parsed_orders = orders_result.json()
+                if isinstance(parsed_orders, list):
+                    orders_data = parsed_orders
+            except ValueError:
+                pass
+
+        if isinstance(groups_result, httpx.Response) and groups_result.is_success:
+            try:
+                parsed_groups = groups_result.json()
+                if isinstance(parsed_groups, list):
+                    groups_data = parsed_groups
             except ValueError:
                 pass
     except Exception:
         pass
 
-    return fallback_profile, memory_summary
+    memory_summary = summarize_preference_memory(orders_data, groups_data)
+    return fallback_profile, memory_summary, orders_data, groups_data
 
 
 async def fetch_live_meal_context(user: AuthUser) -> str:
@@ -181,12 +373,7 @@ def compact_chat_history(
     max_recent_chars: int = 900,
     max_summary_chars: int = 1100,
 ) -> tuple[list[dict[str, str]], str, int]:
-    """Deterministically bound LLM prompt token usage with ZERO extra LLM summarization calls.
-
-    - Keeps the most recent `keep_recent` messages verbatim (capped at `max_recent_chars` each).
-    - Folds older unseen messages into a crisp rolling `context_summary` capped at `max_summary_chars`.
-    Returns: (recent_history, updated_summary, new_summary_upto_id).
-    """
+    """Deterministically bound LLM prompt token usage with ZERO extra LLM summarization calls."""
     if not rows:
         return [], (existing_summary or "")[:max_summary_chars], int(summary_upto_id or 0)
 
@@ -227,7 +414,6 @@ def compact_chat_history(
         if rid > new_upto:
             new_upto = rid
 
-    # Keep the rolling summary bounded by dropping the oldest bullets first
     while summary_lines and len("\n".join(summary_lines)) > max_summary_chars:
         summary_lines.pop(0)
 

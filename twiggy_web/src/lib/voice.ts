@@ -80,6 +80,8 @@ export function isMediaRecorderSupported(): boolean {
 export interface VoiceListenerOptions {
   locale?: VoiceLocale;
   interimResults?: boolean;
+  /** Keep restarting automatically on browser silence pauses until stop() is called explicitly (Gemini-style). */
+  continuous?: boolean;
   onTranscript: (text: string, isFinal: boolean) => void;
   onError?: (errorCode: string) => void;
   onEnd?: () => void;
@@ -89,6 +91,14 @@ export interface VoiceListenerController {
   start: () => void;
   stop: () => void;
   abort: () => void;
+  isListening: () => boolean;
+}
+
+export function formatVoiceTimer(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 export function createVoiceListener(options: VoiceListenerOptions): VoiceListenerController {
@@ -97,43 +107,139 @@ export function createVoiceListener(options: VoiceListenerOptions): VoiceListene
     throw new Error("Web Speech Recognition is not supported in this browser.");
   }
 
-  const recognition = new Ctor();
-  recognition.lang = options.locale ?? "en-IN";
-  recognition.interimResults = options.interimResults ?? true;
-  recognition.continuous = false;
-  recognition.maxAlternatives = 1;
+  const keepAlive = options.continuous ?? true;
+  let shouldKeepListening = false;
+  let active = false;
+  let restartTimer: number | null = null;
+  let accumulatedFinal = "";
+  let sessionFinal = "";
+  let recognition: SpeechRecognitionInstanceLike | null = null;
 
-  recognition.onresult = (event: SpeechRecognitionEventLike) => {
-    let interim = "";
-    let finalText = "";
-    for (let i = event.resultIndex; i < event.results.length; i += 1) {
-      const result = event.results[i];
-      const chunk = result[0]?.transcript ?? "";
-      if (result.isFinal) {
-        finalText += chunk;
-      } else {
-        interim += chunk;
+  const clearRestart = () => {
+    if (restartTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+  };
+
+  const spawnInstance = () => {
+    const inst = new Ctor();
+    inst.lang = options.locale ?? "en-IN";
+    inst.interimResults = options.interimResults ?? true;
+    inst.continuous = keepAlive;
+    inst.maxAlternatives = 1;
+    sessionFinal = "";
+
+    inst.onresult = (event: SpeechRecognitionEventLike) => {
+      let finals = "";
+      let interim = "";
+      for (let i = 0; i < event.results.length; i += 1) {
+        const result = event.results[i];
+        const chunk = (result[0]?.transcript ?? "").trim();
+        if (!chunk) continue;
+        if (result.isFinal) {
+          finals = finals ? `${finals} ${chunk}` : chunk;
+        } else {
+          interim = interim ? `${interim} ${chunk}` : chunk;
+        }
       }
-    }
-    if (finalText.trim()) {
-      options.onTranscript(finalText.trim(), true);
-    } else if (interim.trim()) {
-      options.onTranscript(interim.trim(), false);
-    }
-  };
+      sessionFinal = finals;
+      const combined = [accumulatedFinal, sessionFinal, interim]
+        .filter((part) => part && part.trim())
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (combined) {
+        options.onTranscript(combined, !interim);
+      }
+    };
 
-  recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
-    options.onError?.(event.error || "speech_error");
-  };
+    inst.onerror = (event: SpeechRecognitionErrorEventLike) => {
+      const code = event.error || "speech_error";
+      // Ignore harmless pause timeouts when continuous mode is active — onend will seamlessly restart
+      if (keepAlive && shouldKeepListening && (code === "no-speech" || code === "aborted")) {
+        return;
+      }
+      if (code === "not-allowed" || code === "service-not-allowed" || code === "audio-capture") {
+        shouldKeepListening = false;
+        active = false;
+        clearRestart();
+        options.onError?.(code);
+        return;
+      }
+      options.onError?.(code);
+    };
 
-  recognition.onend = () => {
-    options.onEnd?.();
+    inst.onend = () => {
+      // Preserve finalized words from this browser recognition segment before auto-restarting
+      if (sessionFinal) {
+        accumulatedFinal = accumulatedFinal
+          ? `${accumulatedFinal} ${sessionFinal}`.replace(/\s+/g, " ").trim()
+          : sessionFinal;
+        sessionFinal = "";
+      }
+      if (keepAlive && shouldKeepListening) {
+        clearRestart();
+        restartTimer = window.setTimeout(() => {
+          if (!shouldKeepListening) return;
+          try {
+            spawnInstance();
+            recognition?.start();
+          } catch {
+            // Try once more after short backoff if engine was still winding down
+            restartTimer = window.setTimeout(() => {
+              if (!shouldKeepListening) return;
+              try {
+                spawnInstance();
+                recognition?.start();
+              } catch {
+                shouldKeepListening = false;
+                active = false;
+                options.onEnd?.();
+              }
+            }, 300);
+          }
+        }, 120);
+        return;
+      }
+      active = false;
+      options.onEnd?.();
+    };
+
+    recognition = inst;
   };
 
   return {
-    start: () => recognition.start(),
-    stop: () => recognition.stop(),
-    abort: () => recognition.abort(),
+    start: () => {
+      shouldKeepListening = true;
+      active = true;
+      accumulatedFinal = "";
+      sessionFinal = "";
+      clearRestart();
+      spawnInstance();
+      recognition?.start();
+    },
+    stop: () => {
+      shouldKeepListening = false;
+      active = false;
+      clearRestart();
+      try {
+        recognition?.stop();
+      } catch {
+        // ignore if already stopped
+      }
+    },
+    abort: () => {
+      shouldKeepListening = false;
+      active = false;
+      clearRestart();
+      try {
+        recognition?.abort();
+      } catch {
+        // ignore if already stopped
+      }
+    },
+    isListening: () => active,
   };
 }
 

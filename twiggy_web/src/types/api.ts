@@ -12,6 +12,7 @@ export const CITIES = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', '
 export const CUISINES = [
   'South Indian',
   'North Indian',
+  'Gujarati',
   'Chinese',
   'Biryani',
   'Street Food',
@@ -198,6 +199,7 @@ export interface Order {
   remaining_eta_minutes: number
   delivery_address: string
   cancellable: boolean
+  is_reviewed?: boolean
   created_at: string
   updated_at: string
   cancelled_at?: string | null
@@ -416,11 +418,15 @@ export interface PartnerReviewsSummary {
 
 export interface PartnerRestaurant {
   id: string
+  slug?: string | null
   name: string
   city: string
   cuisine: string
+  description?: string
   is_open: boolean
+  auto_order_status?: boolean
   open_hours: string
+  price_band?: number
   rating: number
   image_url?: string | null
 }

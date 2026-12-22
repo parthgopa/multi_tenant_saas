@@ -64,6 +64,63 @@ async def init_db() -> None:
         await conn.execute(text("ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS order_request_by_user_id VARCHAR(36);"))
         await conn.execute(text("ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS order_request_by_name VARCHAR(160);"))
         await conn.execute(text("ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS order_request_at TIMESTAMPTZ;"))
+        # Non-destructive one-review-per-order enforcement on dish_reviews
+        await conn.execute(text("ALTER TABLE dish_reviews ADD COLUMN IF NOT EXISTS order_id VARCHAR(24);"))
+        await conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_dish_reviews_user_order "
+                "ON dish_reviews (user_id, order_id) WHERE user_id IS NOT NULL AND order_id IS NOT NULL;"
+            )
+        )
+        # Non-destructive Auto vs Manual order status mode on restaurants
+        await conn.execute(
+            text("ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS auto_order_status BOOLEAN NOT NULL DEFAULT TRUE;")
+        )
+        # Non-destructive PostgreSQL NOTIFY trigger on notifications for cross-process WebSocket fan-out
+        await conn.execute(
+            text(
+                """
+                CREATE OR REPLACE FUNCTION notify_twiggy_ws_event() RETURNS trigger AS $$
+                DECLARE
+                    payload_json TEXT;
+                BEGIN
+                    payload_json := json_build_object(
+                        'id', NEW.id,
+                        'channel', NEW.channel,
+                        'order_id', NEW.order_id,
+                        'title', NEW.title,
+                        'message', NEW.message,
+                        'event_type', NEW.event_type,
+                        'payload', NEW.payload,
+                        'created_at', to_char(NEW.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+                    )::text;
+                    IF octet_length(payload_json) <= 7500 THEN
+                        PERFORM pg_notify('twiggy_ws_events', payload_json);
+                    ELSE
+                        PERFORM pg_notify(
+                            'twiggy_ws_events',
+                            json_build_object(
+                                'id', NEW.id,
+                                'channel', NEW.channel,
+                                'order_id', NEW.order_id,
+                                'event_type', NEW.event_type
+                            )::text
+                        );
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$ LANGUAGE plpgsql;
+                """
+            )
+        )
+        await conn.execute(text("DROP TRIGGER IF EXISTS trg_notifications_ws_notify ON notifications;"))
+        await conn.execute(
+            text(
+                "CREATE TRIGGER trg_notifications_ws_notify "
+                "AFTER INSERT ON notifications "
+                "FOR EACH ROW EXECUTE FUNCTION notify_twiggy_ws_event();"
+            )
+        )
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

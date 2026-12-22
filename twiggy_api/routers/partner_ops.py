@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
 from models import KitchenInventoryItem, PurchaseOrder, Supplier, TwiggyUser
 from security import get_current_partner
+from ws_manager import persist_and_broadcast
 
 router = APIRouter(prefix="/api/partner", tags=["Partner AI Ops"])
 
@@ -215,6 +216,28 @@ async def update_partner_inventory_item(
             await db.execute(select(Supplier.name).where(Supplier.id == item.supplier_id))
         ).scalar_one_or_none()
 
+    is_low = float(item.current_stock) < float(item.reorder_point)
+    if is_low:
+        await persist_and_broadcast(
+            db,
+            channel=f"partner:{item.restaurant_id}",
+            order_id=None,
+            title=f"Low Stock Alert — {item.ingredient_name}",
+            message=f"Only {item.current_stock} {item.unit} remaining (reorder level: {item.reorder_point} {item.unit}). Kindly raise a restock PO soon.",
+            event_type="inventory_low_stock",
+            payload={"inventory_item_id": item.id, "tab": "inventory"},
+        )
+    else:
+        await persist_and_broadcast(
+            db,
+            channel=f"partner:{item.restaurant_id}",
+            order_id=None,
+            title=f"Inventory Updated — {item.ingredient_name}",
+            message=f"Current stock for {item.ingredient_name} is now {item.current_stock} {item.unit}.",
+            event_type="inventory_updated",
+            payload={"inventory_item_id": item.id, "tab": "inventory"},
+        )
+
     return _serialize_inventory_item(item, supplier_name)
 
 
@@ -396,6 +419,16 @@ async def create_partner_purchase_order(
     await db.commit()
     await db.refresh(po)
 
+    await persist_and_broadcast(
+        db,
+        channel=f"partner:{rid}",
+        order_id=None,
+        title=f"New Restock PO Awaiting Approval ({po.id})",
+        message=f"Purchase order for {quantity} {item.unit} of {item.ingredient_name} (₹{total_cost}) from {supplier.name} is pending your approval.",
+        event_type="po_drafted",
+        payload={"po_id": po.id, "tab": "inventory"},
+    )
+
     return _serialize_po(
         po,
         ingredient_name=item.ingredient_name,
@@ -458,6 +491,16 @@ async def approve_partner_purchase_order(
         await db.execute(select(Supplier.name).where(Supplier.id == po.supplier_id))
     ).scalar_one_or_none()
 
+    await persist_and_broadcast(
+        db,
+        channel=f"partner:{rid}",
+        order_id=None,
+        title=f"Purchase Order Approved ({po.id})",
+        message=f"Stock for {item.ingredient_name} has been updated to {item.current_stock} {item.unit}.",
+        event_type="po_approved",
+        payload={"po_id": po.id, "tab": "inventory"},
+    )
+
     payload = _serialize_po(
         po,
         ingredient_name=item.ingredient_name,
@@ -508,6 +551,16 @@ async def reject_partner_purchase_order(
     supplier_name = (
         await db.execute(select(Supplier.name).where(Supplier.id == po.supplier_id))
     ).scalar_one_or_none()
+
+    await persist_and_broadcast(
+        db,
+        channel=f"partner:{rid}",
+        order_id=None,
+        title=f"Purchase Order Rejected ({po.id})",
+        message=f"The restock PO for {item_row[0] if item_row else 'this ingredient'} was rejected. Kitchen stock remains unchanged.",
+        event_type="po_rejected",
+        payload={"po_id": po.id, "tab": "inventory"},
+    )
 
     return _serialize_po(
         po,

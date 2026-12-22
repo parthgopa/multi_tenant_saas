@@ -35,6 +35,8 @@ from models import (
 from routers.orders import _load_dish_images, _to_order_response
 from schemas import OrderResponse
 from security import get_current_partner
+from simulator import STATUS_MESSAGES
+from ws_manager import persist_and_broadcast
 
 router = APIRouter(prefix="/api/partner", tags=["Partner Ops"])
 
@@ -46,6 +48,25 @@ _DISH_NUM_RE = re.compile(r"^D(\d+)$")
 class ToggleRestaurantStatusRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     is_open: bool
+
+
+class UpdatePartnerRestaurantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Optional[str] = Field(default=None, min_length=2, max_length=160)
+    cuisine: Optional[str] = Field(default=None, min_length=2, max_length=64)
+    city: Optional[str] = Field(default=None, min_length=2, max_length=64)
+    open_hours: Optional[str] = Field(default=None, min_length=3, max_length=32)
+    price_band: Optional[int] = Field(default=None, ge=1, le=4)
+    description: Optional[str] = Field(default=None, max_length=500)
+    auto_order_status: Optional[bool] = None
+
+
+class ManualOrderStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"]
+    note: Optional[str] = Field(default=None, max_length=240)
 
 
 class ToggleDishAvailabilityRequest(BaseModel):
@@ -200,11 +221,82 @@ async def get_partner_restaurant(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Partner restaurant not found.")
     return {
         "id": rest.id,
+        "slug": rest.slug,
         "name": rest.name,
         "city": rest.city,
         "cuisine": rest.cuisine,
+        "description": rest.description,
         "is_open": rest.is_open,
+        "auto_order_status": bool(rest.auto_order_status),
         "open_hours": rest.open_hours,
+        "price_band": rest.price_band,
+        "rating": rest.rating,
+        "image_url": rest.image_url,
+    }
+
+
+@router.patch("/restaurant")
+async def update_partner_restaurant(
+    req: UpdatePartnerRestaurantRequest,
+    partner: TwiggyUser = Depends(get_current_partner),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Update restaurant profile settings (open hours, price tier, description, Auto vs Manual order mode)."""
+    rest = (
+        await db.execute(select(Restaurant).where(Restaurant.id == partner.partner_restaurant_id))
+    ).scalar_one_or_none()
+    if rest is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Partner restaurant not found.")
+
+    if req.name is not None:
+        rest.name = req.name.strip()
+    if req.cuisine is not None:
+        rest.cuisine = req.cuisine.strip()
+    if req.city is not None:
+        rest.city = req.city.strip()
+    if req.open_hours is not None:
+        rest.open_hours = req.open_hours.strip()
+    if req.price_band is not None:
+        rest.price_band = req.price_band
+    if req.description is not None:
+        rest.description = req.description.strip()
+    auto_changed = req.auto_order_status is not None and bool(req.auto_order_status) != bool(rest.auto_order_status)
+    if req.auto_order_status is not None:
+        rest.auto_order_status = bool(req.auto_order_status)
+
+    await db.commit()
+    await db.refresh(rest)
+
+    if auto_changed:
+        await persist_and_broadcast(
+            db,
+            channel=f"partner:{rest.id}",
+            order_id=None,
+            title=(
+                "Order Status Mode: Automatic"
+                if rest.auto_order_status
+                else "Order Status Mode: Manual"
+            ),
+            message=(
+                "Orders will now advance automatically across kitchen stages."
+                if rest.auto_order_status
+                else "Auto-progression is paused. Update each order status manually from Live Orders."
+            ),
+            event_type="restaurant_status_changed",
+            payload={"auto_order_status": bool(rest.auto_order_status), "tab": "orders"},
+        )
+
+    return {
+        "id": rest.id,
+        "slug": rest.slug,
+        "name": rest.name,
+        "city": rest.city,
+        "cuisine": rest.cuisine,
+        "description": rest.description,
+        "is_open": rest.is_open,
+        "auto_order_status": bool(rest.auto_order_status),
+        "open_hours": rest.open_hours,
+        "price_band": rest.price_band,
         "rating": rest.rating,
         "image_url": rest.image_url,
     }
@@ -223,6 +315,23 @@ async def set_partner_restaurant_status(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Partner restaurant not found.")
     rest.is_open = req.is_open
     await db.commit()
+    await persist_and_broadcast(
+        db,
+        channel=f"partner:{rest.id}",
+        order_id=None,
+        title=(
+            "Kitchen Is Open for Business"
+            if rest.is_open
+            else "Kitchen Is Temporarily Closed"
+        ),
+        message=(
+            f"{rest.name} is now live and accepting customer orders."
+            if rest.is_open
+            else f"{rest.name} is paused and not accepting new orders right now."
+        ),
+        event_type="restaurant_status_changed",
+        payload={"is_open": rest.is_open, "tab": "orders"},
+    )
     return {"restaurant_id": rest.id, "name": rest.name, "is_open": rest.is_open}
 
 
@@ -324,13 +433,22 @@ async def create_partner_dish(
         allergens=normalize_allergens(req.allergens),
         price=req.price,
         prep_minutes=req.prep_minutes,
-        rating=4.2,
+        rating=0.0,
         is_available=req.is_available,
         image_url=req.image_url.strip() if req.image_url else None,
     )
     db.add(dish)
     await db.commit()
     await db.refresh(dish)
+    await persist_and_broadcast(
+        db,
+        channel=f"partner:{rid}",
+        order_id=None,
+        title=f"New Dish Added — {dish.name}",
+        message=f"{dish.name} (₹{dish.price}) has been added and is now live on your menu.",
+        event_type="menu_updated",
+        payload={"dish_id": dish.id, "tab": "menu"},
+    )
     return _serialize_partner_dish(dish)
 
 
@@ -367,6 +485,15 @@ async def update_partner_dish(
 
     await db.commit()
     await db.refresh(dish)
+    await persist_and_broadcast(
+        db,
+        channel=f"partner:{dish.restaurant_id}",
+        order_id=None,
+        title=f"Dish Updated — {dish.name}",
+        message=f"Details for {dish.name} (₹{dish.price}) have been saved.",
+        event_type="menu_updated",
+        payload={"dish_id": dish.id, "tab": "menu"},
+    )
     return _serialize_partner_dish(dish)
 
 
@@ -419,6 +546,15 @@ async def upload_partner_dish_image(
     dish.image_url = f"/api/media/{media_id}"
     await db.commit()
     await db.refresh(dish)
+    await persist_and_broadcast(
+        db,
+        channel=f"partner:{dish.restaurant_id}",
+        order_id=None,
+        title=f"Dish Photo Updated — {dish.name}",
+        message=f"The new WebP photograph for {dish.name} is now live on your menu.",
+        event_type="menu_updated",
+        payload={"dish_id": dish.id, "tab": "menu"},
+    )
     return _serialize_partner_dish(dish)
 
 
@@ -432,6 +568,23 @@ async def toggle_partner_dish_availability(
     dish = await _get_owned_dish_or_403(db, partner, dish_id)
     dish.is_available = req.is_available
     await db.commit()
+    await persist_and_broadcast(
+        db,
+        channel=f"partner:{dish.restaurant_id}",
+        order_id=None,
+        title=(
+            f"Dish Marked In Stock — {dish.name}"
+            if dish.is_available
+            else f"Dish Marked Out of Stock — {dish.name}"
+        ),
+        message=(
+            f"{dish.name} is now visible and available for customer orders."
+            if dish.is_available
+            else f"{dish.name} is temporarily paused on your menu."
+        ),
+        event_type="menu_updated",
+        payload={"dish_id": dish.id, "is_available": dish.is_available, "tab": "menu"},
+    )
     return {
         "dish_id": dish.id,
         "restaurant_id": dish.restaurant_id,
@@ -473,6 +626,15 @@ async def request_delete_partner_dish(
     db.add(action)
     await db.commit()
     await db.refresh(action)
+    await persist_and_broadcast(
+        db,
+        channel=f"partner:{partner.partner_restaurant_id}",
+        order_id=None,
+        title=f"Delete Confirmation Pending — {dish.name}",
+        message=f"Please confirm or cancel the deletion request for {dish.name} ({dish.id}) in AI Ops Co-Pilot.",
+        event_type="menu_delete_pending",
+        payload={"action_id": action.id, "dish_id": dish.id, "tab": "copilot"},
+    )
     return _serialize_pending_action(action)
 
 
@@ -573,20 +735,18 @@ async def delete_partner_dish(
 
 @router.get("/orders", response_model=list[OrderResponse])
 async def list_partner_orders(
+    status_filter: Optional[str] = Query(default=None, alias="status"),
     partner: TwiggyUser = Depends(get_current_partner),
     db: AsyncSession = Depends(get_db),
 ) -> list[OrderResponse]:
-    orders = list(
-        (
-            await db.execute(
-                select(FoodOrder)
-                .options(selectinload(FoodOrder.items), selectinload(FoodOrder.restaurant))
-                .where(FoodOrder.restaurant_id == partner.partner_restaurant_id)
-                .order_by(FoodOrder.created_at.desc())
-                .limit(50)
-            )
-        ).scalars().all()
+    stmt = (
+        select(FoodOrder)
+        .options(selectinload(FoodOrder.items), selectinload(FoodOrder.restaurant))
+        .where(FoodOrder.restaurant_id == partner.partner_restaurant_id)
     )
+    if status_filter and status_filter.strip().upper() != "ALL":
+        stmt = stmt.where(FoodOrder.status == status_filter.strip().upper())
+    orders = list((await db.execute(stmt.order_by(FoodOrder.created_at.desc()).limit(100))).scalars().all())
     dish_images = await _load_dish_images(db, {it.dish_id for o in orders for it in o.items})
     return [
         _to_order_response(
@@ -597,3 +757,96 @@ async def list_partner_orders(
         )
         for o in orders
     ]
+
+
+_PARTNER_ALLOWED_TRANSITIONS: dict[str, set[str]] = {
+    "PLACED": {"ACCEPTED", "CANCELLED"},
+    "ACCEPTED": {"PREPARING", "CANCELLED"},
+    "PREPARING": {"OUT_FOR_DELIVERY", "CANCELLED"},
+    "OUT_FOR_DELIVERY": {"DELIVERED"},
+    "DELIVERED": set(),
+    "CANCELLED": set(),
+}
+
+
+@router.patch("/orders/{order_id}/status", response_model=OrderResponse)
+async def update_partner_order_status(
+    order_id: str,
+    req: ManualOrderStatusRequest,
+    partner: TwiggyUser = Depends(get_current_partner),
+    db: AsyncSession = Depends(get_db),
+) -> OrderResponse:
+    """Allow a restaurant partner to advance or cancel their own order manually."""
+    oid = order_id.strip().upper()
+    order = (
+        await db.execute(
+            select(FoodOrder)
+            .options(selectinload(FoodOrder.items), selectinload(FoodOrder.restaurant))
+            .where(FoodOrder.id == oid)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if order is None or order.restaurant_id != partner.partner_restaurant_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found.")
+
+    target = req.status
+    allowed = _PARTNER_ALLOWED_TRANSITIONS.get(order.status, set())
+    if target not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot change order status from {order.status} to {target}.",
+        )
+
+    now = datetime.now(timezone.utc)
+    default_title, default_note = STATUS_MESSAGES.get(
+        target,
+        ("Order Cancelled", f"Sorry, the kitchen cancelled order {order.id}.")
+        if target == "CANCELLED"
+        else (target, f"Order status updated to {target}."),
+    )
+    note = (req.note.strip() if req.note and req.note.strip() else default_note)
+    rname = order.restaurant.name if order.restaurant else order.restaurant_id
+
+    history = list(order.status_history or [])
+    history.append({"status": target, "at": now.isoformat(), "note": note, "by": "partner"})
+    order.status = target
+    order.status_history = history
+    order.updated_at = now
+    if target == "CANCELLED":
+        order.cancelled_at = now
+
+    await db.commit()
+    await db.refresh(order)
+
+    event_payload = {
+        "order_id": order.id,
+        "restaurant_id": order.restaurant_id,
+        "restaurant_name": rname,
+        "status": target,
+        "updated_at": now.isoformat(),
+    }
+    await persist_and_broadcast(
+        db,
+        channel=f"user:{order.user_id}",
+        order_id=order.id,
+        title=f"{default_title} — {rname}",
+        message=note,
+        event_type="order_cancelled" if target == "CANCELLED" else "order_status_updated",
+        payload=event_payload,
+    )
+    await persist_and_broadcast(
+        db,
+        channel=f"partner:{order.restaurant_id}",
+        order_id=order.id,
+        title=f"Order {order.id}: {target.replace('_', ' ').title()}",
+        message=note,
+        event_type="order_cancelled" if target == "CANCELLED" else "order_status_updated",
+        payload={**event_payload, "tab": "orders"},
+    )
+    dish_images = await _load_dish_images(db, {it.dish_id for it in order.items})
+    return _to_order_response(
+        order,
+        rname,
+        order.restaurant.image_url if order.restaurant else None,
+        dish_images,
+    )

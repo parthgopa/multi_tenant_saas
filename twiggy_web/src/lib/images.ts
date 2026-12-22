@@ -6,6 +6,7 @@
 
 const CUISINE_IMAGE_MAP: Record<string, string> = {
   'south indian': '/images/food_dosa_junction.jpg',
+  'gujarati': '/images/food_north_thali.jpg',
   'biryani': '/images/food_biryani_house.jpg',
   'north indian': '/images/food_north_thali.jpg',
   'chinese': '/images/food_asian_wok.jpg',

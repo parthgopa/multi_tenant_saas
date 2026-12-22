@@ -92,6 +92,7 @@ class GenieChatResponse(BaseModel):
     cart: Optional[dict[str, Any]] = None
     preview: Optional[dict[str, Any]] = None
     order: Optional[dict[str, Any]] = None
+    history_cards: list[dict[str, Any]] = Field(default_factory=list)
     pending_confirmation_id: Optional[str] = None
     pending_high_value: bool = False
     high_value_prompted: bool = False
@@ -142,6 +143,8 @@ def _build_assistant_meta(result: GenieTurnResult) -> dict[str, Any]:
         meta["preview"] = result.preview
     if result.order is not None:
         meta["order"] = result.order
+    if result.history_cards:
+        meta["history_cards"] = result.history_cards
     return meta
 
 
@@ -320,6 +323,7 @@ async def genie_chat(
         cart=result.cart,
         preview=result.preview,
         order=result.order,
+        history_cards=result.history_cards,
         pending_confirmation_id=result.pending_confirmation_id,
         pending_high_value=bool(result.pending_high_value),
         high_value_prompted=bool(result.high_value_prompted),
@@ -408,6 +412,7 @@ async def genie_stream(
                             "cart": result.cart,
                             "preview": result.preview,
                             "order": result.order,
+                            "history_cards": result.history_cards,
                             "pending_confirmation_id": result.pending_confirmation_id,
                             "pending_high_value": bool(result.pending_high_value),
                             "high_value_prompted": bool(result.high_value_prompted),
@@ -521,6 +526,31 @@ async def get_session_messages(
         )
         for m in messages
     ]
+
+
+@router.delete("/sessions/{session_id}")
+async def delete_session(
+    session_id: str,
+    user: AuthUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_genie_db),
+) -> dict[str, Any]:
+    """Delete a persisted Genie chat session strictly owned by the authenticated user."""
+    session = (
+        await db.execute(
+            select(GenieChatSession).where(
+                GenieChatSession.id == session_id,
+                GenieChatSession.user_id == user.user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Session '{session_id}' not found.",
+        )
+    await db.delete(session)
+    await db.commit()
+    return {"ok": True, "deleted_session_id": session_id}
 
 
 @router.post("/voice-transcribe", response_model=VoiceTranscribeResponse)

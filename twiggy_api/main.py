@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from database import AsyncSessionLocal, init_db
 from guardrails import GuardrailError
 from models import Dish, GroupOrder, Restaurant
-from routers import auth, cart, group_orders, media, orders, partner, partner_ops, restaurants, reviews, suggestions
+from routers import auth, cart, group_orders, media, notifications, orders, partner, partner_ops, restaurants, reviews, suggestions
 from security import resolve_user_from_token
 from seed_partner_ops import ensure_partner_ops_seeded
 from seed_twiggy import ensure_dataset_seeded
@@ -25,11 +25,13 @@ async def lifespan(_app: FastAPI):
     await init_db()
     await ensure_dataset_seeded()
     await ensure_partner_ops_seeded()
+    ws_hub.start_pg_listener()
     simulator.start()
     try:
         yield
     finally:
         await simulator.stop()
+        await ws_hub.stop_pg_listener()
 
 
 app = FastAPI(
@@ -70,6 +72,7 @@ app.include_router(partner_ops.router)
 app.include_router(group_orders.router)
 app.include_router(suggestions.router)
 app.include_router(media.router)
+app.include_router(notifications.router)
 
 
 @app.get("/health")
@@ -96,7 +99,11 @@ async def ws_orders(ws: WebSocket, token: str = Query(...)) -> None:
             await ws.close(code=4401)
             return
 
-    channel = f"user:{user.id}"
+    channel = (
+        f"partner:{user.partner_restaurant_id}".lower()
+        if user.role == "partner" and user.partner_restaurant_id
+        else f"user:{user.id}".lower()
+    )
     await ws_hub.connect(channel, ws)
     try:
         await ws.send_json({"type": "connected", "channel": channel, "user_id": user.id})

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,9 +11,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
-from models import Dish, DishReview, Restaurant, TwiggyUser
+from models import Dish, DishReview, FoodOrder, Restaurant, TwiggyUser
 from security import get_current_partner, get_current_user
 from sentiment import analyze_dish_review
+from ws_manager import persist_and_broadcast
 
 router = APIRouter(prefix="/api", tags=["Reviews & Sentiment"])
 
@@ -23,6 +24,7 @@ class CreateDishReviewRequest(BaseModel):
 
     rating: int = Field(ge=1, le=5)
     comment: str = Field(default="", max_length=2000)
+    order_id: Optional[str] = Field(default=None, max_length=24)
 
 
 def _serialize_review(review: DishReview, dish_name: str, dish_image_url: str | None = None) -> dict[str, Any]:
@@ -78,6 +80,30 @@ async def create_dish_review(
             detail=f"Dish '{did}' not found.",
         )
 
+    cleaned_order_id = req.order_id.strip().upper() if req.order_id and req.order_id.strip() else None
+    if cleaned_order_id:
+        order = (
+            await db.execute(select(FoodOrder).where(FoodOrder.id == cleaned_order_id))
+        ).scalar_one_or_none()
+        if order is None or order.user_id != user.id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Order '{cleaned_order_id}' not found for your account.",
+            )
+        existing = (
+            await db.execute(
+                select(DishReview.id).where(
+                    DishReview.user_id == user.id,
+                    DishReview.order_id == cleaned_order_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="You have already rated this order. Only one rating per order is allowed.",
+            )
+
     cleaned_comment = req.comment.strip()
     analysis = analyze_dish_review(rating=req.rating, comment=cleaned_comment)
 
@@ -85,6 +111,7 @@ async def create_dish_review(
         restaurant_id=dish.restaurant_id,
         dish_id=dish.id,
         user_id=user.id,
+        order_id=cleaned_order_id,
         author_name=(user.full_name or user.email or "Verified Diner").strip(),
         rating=req.rating,
         comment=cleaned_comment,
@@ -95,6 +122,25 @@ async def create_dish_review(
     db.add(review)
     await db.commit()
     await db.refresh(review)
+
+    is_neg = analysis.sentiment == "negative"
+    await persist_and_broadcast(
+        db,
+        channel=f"partner:{dish.restaurant_id}",
+        order_id=cleaned_order_id,
+        title=(
+            f"Attention: Negative Review Received ({req.rating}★)"
+            if is_neg
+            else f"New Customer Review Received ({req.rating}★)"
+        ),
+        message=(
+            f'{review.author_name} reviewed {dish.name}: "{cleaned_comment[:90]}"'
+            if cleaned_comment
+            else f"{review.author_name} rated {dish.name} {req.rating} out of 5 stars."
+        ),
+        event_type="partner_new_review",
+        payload={"dish_id": dish.id, "sentiment": analysis.sentiment, "tab": "reviews"},
+    )
 
     return _serialize_review(review, dish.name, dish.image_url)
 

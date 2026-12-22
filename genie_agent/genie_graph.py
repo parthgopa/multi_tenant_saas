@@ -28,7 +28,7 @@ if __package__:
         wrap_untrusted_tool_data,
     )
     from .mcp_client import GenieMcpClient
-    from .memory import fetch_live_meal_context, fetch_user_profile_and_memory
+    from .memory import build_history_cards, fetch_live_meal_context, fetch_user_profile_and_memory
     from .observability import get_langfuse_callbacks, trace_context
 else:
     from auth import AuthUser
@@ -41,7 +41,7 @@ else:
         wrap_untrusted_tool_data,
     )
     from mcp_client import GenieMcpClient
-    from memory import fetch_live_meal_context, fetch_user_profile_and_memory
+    from memory import build_history_cards, fetch_live_meal_context, fetch_user_profile_and_memory
     from observability import get_langfuse_callbacks, trace_context
 
 MAX_TOOL_STEPS = 8
@@ -221,6 +221,7 @@ class GenieTurnResult:
     cart: Optional[dict[str, Any]] = None
     preview: Optional[dict[str, Any]] = None
     order: Optional[dict[str, Any]] = None
+    history_cards: list[dict[str, Any]] = field(default_factory=list)
     pending_confirmation_id: Optional[str] = None
     pending_total_amount: Optional[int] = None
     pending_high_value: bool = False
@@ -366,7 +367,8 @@ async def run_genie_turn(
         if on_event is not None:
             await on_event(event_type, payload)
 
-    user_profile, preference_memory = await fetch_user_profile_and_memory(user)
+    user_profile, preference_memory, orders_data, group_orders_data = await fetch_user_profile_and_memory(user)
+    history_cards = build_history_cards(message, orders_data, group_orders_data)
     meal_context = await fetch_live_meal_context(user)
     system_prompt = build_genie_system_prompt(
         user_profile=user_profile,
@@ -708,6 +710,7 @@ async def run_genie_turn(
         cart=captured_cart,
         preview=captured_preview,
         order=captured_order,
+        history_cards=history_cards,
         pending_confirmation_id=gate_state.pending_confirmation_id,
         pending_total_amount=gate_state.pending_total_amount,
         pending_high_value=gate_state.pending_high_value,

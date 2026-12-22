@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 import uuid
 
@@ -13,12 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
 from geo import default_address_for_city, default_coords_for_city, normalize_city
 from guardrails import normalize_allergens, normalize_diet
-from models import TwiggyUser
+from models import Restaurant, TwiggyUser
 from schemas import (
     AuthTokenResponse,
     EvalTokenRequest,
     EvalTokenResponse,
     LoginRequest,
+    PartnerSignupRequest,
     ProfileUpdateRequest,
     SignupRequest,
     UserProfileResponse,
@@ -65,6 +67,112 @@ async def signup(req: SignupRequest, db: AsyncSession = Depends(get_db)) -> Auth
 
     token = create_access_token(user)
     return AuthTokenResponse(token=token, user=UserProfileResponse.model_validate(user))
+
+
+_CUISINE_DEFAULT_MEDIA: dict[str, str] = {
+    "south indian": "/api/media/rest_R002",
+    "north indian": "/api/media/rest_R003",
+    "gujarati": "/api/media/rest_R015",
+    "chinese": "/api/media/rest_R004",
+    "biryani": "/api/media/rest_R005",
+    "street food": "/api/media/rest_R001",
+    "healthy": "/api/media/rest_R008",
+    "desserts": "/api/media/rest_R006",
+    "seafood": "/api/media/rest_R009",
+}
+
+
+def _kebab_slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.strip().lower()).strip("-")
+
+
+@router.post("/auth/partner/signup", response_model=AuthTokenResponse, status_code=status.HTTP_201_CREATED)
+async def partner_signup(
+    req: PartnerSignupRequest,
+    db: AsyncSession = Depends(get_db),
+) -> AuthTokenResponse:
+    """Self-service Restaurant Partner onboarding: creates a new restaurant, starter suppliers/inventory, and partner login."""
+    email_norm = req.email.strip().lower()
+    existing = (
+        await db.execute(select(TwiggyUser).where(TwiggyUser.email == email_norm))
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        )
+
+    city = normalize_city(req.city)
+    default_lat, default_lng = default_coords_for_city(city)
+    rest_name = req.restaurant_name.strip()
+    cuisine = req.cuisine.strip()
+
+    # Determine next unique R### ID safely
+    existing_ids = list((await db.execute(select(Restaurant.id))).scalars().all())
+    max_num = 120
+    existing_set = set(existing_ids)
+    for eid in existing_ids:
+        m = re.fullmatch(r"R(\d+)", str(eid).strip())
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+    next_num = max_num + 1
+    while f"R{next_num:03d}" in existing_set:
+        next_num += 1
+    rid = f"R{next_num:03d}"
+
+    # Build unique SEO slug
+    base_slug = f"{_kebab_slug(rest_name)}-{_kebab_slug(city)}" or rid.lower()
+    slug = base_slug[:170]
+    slug_taken = (
+        await db.execute(select(Restaurant.id).where(Restaurant.slug == slug))
+    ).scalar_one_or_none()
+    if slug_taken is not None:
+        slug = f"{base_slug[:160]}-{rid.lower()}"
+
+    image_url = _CUISINE_DEFAULT_MEDIA.get(cuisine.lower(), "/api/media/rest_R003")
+    description = (
+        req.description.strip()
+        or f"{rest_name} serves fresh {cuisine} dishes in {city}, managed via Twiggy Genie Partner Hub."
+    )
+
+    restaurant = Restaurant(
+        id=rid,
+        slug=slug,
+        name=rest_name,
+        city=city,
+        cuisine=cuisine,
+        description=description,
+        lat=default_lat,
+        lng=default_lng,
+        rating=4.5,
+        open_hours=req.open_hours.strip() or "10:00-23:00",
+        is_open=True,
+        price_band=req.price_band,
+        image_url=image_url,
+    )
+    db.add(restaurant)
+    await db.flush()
+
+    partner = TwiggyUser(
+        id=str(uuid.uuid4()),
+        email=email_norm,
+        password_hash=hash_password(req.password),
+        full_name=req.full_name.strip(),
+        role="partner",
+        partner_restaurant_id=rid,
+        diet="nonveg",
+        allergens=[],
+        city=city,
+        address=(req.address.strip() if req.address and req.address.strip() else default_address_for_city(city)),
+        lat=default_lat,
+        lng=default_lng,
+    )
+    db.add(partner)
+    await db.commit()
+    await db.refresh(partner)
+
+    token = create_access_token(partner)
+    return AuthTokenResponse(token=token, user=UserProfileResponse.model_validate(partner))
 
 
 @router.post("/auth/login", response_model=AuthTokenResponse)

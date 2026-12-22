@@ -53,6 +53,21 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class PartnerSignupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
+    password: str = Field(min_length=6, max_length=128)
+    full_name: str = Field(min_length=1, max_length=160)
+    restaurant_name: str = Field(min_length=2, max_length=160)
+    city: str = Field(default="Mumbai")
+    cuisine: str = Field(default="North Indian", min_length=2, max_length=64)
+    open_hours: str = Field(default="10:00-23:00", min_length=3, max_length=32)
+    price_band: int = Field(default=2, ge=1, le=4)
+    description: str = Field(default="", max_length=500)
+    address: Optional[str] = Field(default=None, max_length=500)
+
+
 class ProfileUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -271,6 +286,7 @@ class OrderResponse(BaseModel):
     remaining_eta_minutes: int
     delivery_address: str
     cancellable: bool
+    is_reviewed: bool = False
     created_at: datetime
     updated_at: datetime
     cancelled_at: Optional[datetime] = None

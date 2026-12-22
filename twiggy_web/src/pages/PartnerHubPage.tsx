@@ -9,11 +9,14 @@ import {
   HiMiniCheckCircle,
   HiMiniChevronDown,
   HiMiniChevronUp,
+  HiMiniCog6Tooth,
   HiMiniExclamationTriangle,
+  HiMiniMicrophone,
   HiMiniPaperAirplane,
   HiMiniPlus,
   HiMiniSparkles,
   HiMiniStar,
+  HiMiniStop,
   HiMiniTrash,
   HiMiniWrenchScrewdriver,
   HiMiniXCircle,
@@ -22,42 +25,80 @@ import {
 import {
   TbBuildingWarehouse,
   TbFlame,
+  TbLoader2,
   TbPackage,
   TbReceipt,
   TbRefresh,
   TbToolsKitchen2,
   TbTruckDelivery,
+  TbWand,
 } from 'react-icons/tb'
 import { Badge, RatingBadge } from '../components/ui/Badge'
 import { BrandLogo } from '../components/ui/BrandLogo'
 import { Button } from '../components/ui/Button'
 import { Chip } from '../components/ui/Chip'
+import { ConfirmDialog } from '../components/ui/ConfirmDialog'
 import { FoodThumb } from '../components/ui/FoodThumb'
+import { NotificationBell, type AppNotificationItem } from '../components/ui/NotificationBell'
 import { PartnerMenuTable } from '../components/partner/PartnerMenuTable'
 import { Toast, type ToastMessage } from '../components/ui/Toast'
 import { useAuth } from '../context/AuthContext'
 import { ApiError, GENIE_BASE_URL, apiRequest } from '../lib/api'
+import { subscribeOrdersRealtime } from '../lib/realtime'
 import {
   formatINR,
   formatOrderStatus,
   formatRelativeTime,
   formatTimeShort,
 } from '../lib/format'
-import type {
-  GenieToolTrace,
-  InventoryItem,
-  Order,
-  PartnerCopilotResponse,
-  PartnerMessageItem,
-  PartnerPendingAction,
-  PartnerRestaurant,
-  PartnerReviewsSummary,
-  PartnerSessionSummary,
-  PurchaseOrder,
-  Supplier,
+import {
+  createAudioRecorder,
+  createVoiceListener,
+  formatVoiceTimer,
+  isMediaRecorderSupported,
+  isSpeechRecognitionSupported,
+  transcribeVoiceAudio,
+  type AudioRecorderController,
+  type VoiceListenerController,
+  type VoiceLocale,
+} from '../lib/voice'
+import {
+  CITIES,
+  CUISINES,
+  type GenieToolTrace,
+  type InventoryItem,
+  type Order,
+  type OrderStatus,
+  type PartnerCopilotResponse,
+  type PartnerMessageItem,
+  type PartnerPendingAction,
+  type PartnerRestaurant,
+  type PartnerReviewsSummary,
+  type PartnerSessionSummary,
+  type PurchaseOrder,
+  type Supplier,
 } from '../types/api'
 
-type PartnerTab = 'orders' | 'copilot' | 'inventory' | 'reviews' | 'menu'
+type PartnerTab = 'orders' | 'copilot' | 'menu' | 'inventory' | 'reviews' | 'settings'
+
+const NEXT_ORDER_ACTION: Partial<
+  Record<OrderStatus, { next: OrderStatus; label: string }>
+> = {
+  PLACED: { next: 'ACCEPTED', label: 'Accept Order' },
+  ACCEPTED: { next: 'PREPARING', label: 'Start Preparing' },
+  PREPARING: { next: 'OUT_FOR_DELIVERY', label: 'Out for Delivery' },
+  OUT_FOR_DELIVERY: { next: 'DELIVERED', label: 'Mark Delivered' },
+}
+
+const ORDER_FILTER_OPTIONS: Array<{ id: 'ALL' | OrderStatus; label: string }> = [
+  { id: 'ALL', label: 'All' },
+  { id: 'PLACED', label: 'Placed' },
+  { id: 'ACCEPTED', label: 'Accepted' },
+  { id: 'PREPARING', label: 'Preparing' },
+  { id: 'OUT_FOR_DELIVERY', label: 'On the Way' },
+  { id: 'DELIVERED', label: 'Delivered' },
+  { id: 'CANCELLED', label: 'Cancelled' },
+]
 
 interface CopilotMessage {
   id: string
@@ -113,7 +154,7 @@ function getOrderStatusVariant(
 }
 
 export function PartnerHubPage() {
-  const { user, logout } = useAuth()
+  const { user, token, logout } = useAuth()
   const navigate = useNavigate()
 
   const [activeTab, setActiveTab] = useState<PartnerTab>('orders')
@@ -126,10 +167,32 @@ export function PartnerHubPage() {
   // Restaurant profile & status
   const [restaurant, setRestaurant] = useState<PartnerRestaurant | null>(null)
   const [togglingRestaurant, setTogglingRestaurant] = useState(false)
+  const [togglingAutoStatus, setTogglingAutoStatus] = useState(false)
 
-  // Live Orders
+  // Live Orders + manual status filter & transition state
   const [orders, setOrders] = useState<Order[]>([])
   const [loadingOrders, setLoadingOrders] = useState(false)
+  const [orderStatusFilter, setOrderStatusFilter] = useState<'ALL' | OrderStatus>('ALL')
+  const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null)
+
+  // Restaurant Settings form state
+  const [settingsName, setSettingsName] = useState('')
+  const [settingsCity, setSettingsCity] = useState<string>('Mumbai')
+  const [settingsCuisine, setSettingsCuisine] = useState<string>(CUISINES[0])
+  const [settingsHours, setSettingsHours] = useState('10:00-23:00')
+  const [settingsPriceBand, setSettingsPriceBand] = useState('2')
+  const [settingsDescription, setSettingsDescription] = useState('')
+  const [savingSettings, setSavingSettings] = useState(false)
+
+  useEffect(() => {
+    if (!restaurant) return
+    setSettingsName(restaurant.name || '')
+    setSettingsCity(restaurant.city || 'Mumbai')
+    setSettingsCuisine(restaurant.cuisine || CUISINES[0])
+    setSettingsHours(restaurant.open_hours || '10:00-23:00')
+    setSettingsPriceBand(String(restaurant.price_band ?? 2))
+    setSettingsDescription(restaurant.description || '')
+  }, [restaurant])
 
   // Inventory, POs, Suppliers
   const [inventory, setInventory] = useState<InventoryItem[]>([])
@@ -170,6 +233,8 @@ export function PartnerHubPage() {
   const [copilotSessionId, setCopilotSessionId] = useState<string | null>(null)
   const [copilotSessionTitle, setCopilotSessionTitle] = useState<string>('New Ops Chat')
   const [copilotChatsOpen, setCopilotChatsOpen] = useState(false)
+  const [deleteCopilotTarget, setDeleteCopilotTarget] = useState<PartnerSessionSummary | null>(null)
+  const [deletingCopilotChat, setDeletingCopilotChat] = useState(false)
   const [copilotMessages, setCopilotMessages] = useState<CopilotMessage[]>([])
   const [copilotInput, setCopilotInput] = useState('')
   const [copilotBusy, setCopilotBusy] = useState(false)
@@ -178,7 +243,40 @@ export function PartnerHubPage() {
   const [actionDecisionsMap, setActionDecisionsMap] = useState<Record<string, PartnerPendingAction>>({})
   const [decidingActionId, setDecidingActionId] = useState<string | null>(null)
   const copilotEndRef = useRef<HTMLDivElement | null>(null)
+  const copilotTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const restoredSessionRef = useRef(false)
+
+  // Continuous Gemini-style Voice Input for Partner AI Ops Co-Pilot
+  const [voiceActive, setVoiceActive] = useState(false)
+  const [voiceMode, setVoiceMode] = useState<'idle' | 'speech' | 'gemini' | 'transcribing'>('idle')
+  const [voiceLocale, setVoiceLocale] = useState<VoiceLocale>('en-IN')
+  const [voiceSeconds, setVoiceSeconds] = useState(0)
+  const [preferGeminiVoice, setPreferGeminiVoice] = useState(() => !isSpeechRecognitionSupported())
+  const voiceListenerRef = useRef<VoiceListenerController | null>(null)
+  const audioRecorderRef = useRef<AudioRecorderController | null>(null)
+
+  useEffect(() => {
+    if (!voiceActive) {
+      setVoiceSeconds(0)
+      return
+    }
+    const id = window.setInterval(() => setVoiceSeconds((s) => s + 1), 1000)
+    return () => window.clearInterval(id)
+  }, [voiceActive])
+
+  useEffect(() => {
+    const el = copilotTextareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`
+  }, [copilotInput])
+
+  useEffect(() => {
+    return () => {
+      voiceListenerRef.current?.abort()
+      audioRecorderRef.current?.cancel()
+    }
+  }, [])
 
   const loadRestaurant = useCallback(async () => {
     try {
@@ -189,17 +287,20 @@ export function PartnerHubPage() {
     }
   }, [showToast])
 
-  const loadOrders = useCallback(async () => {
-    setLoadingOrders(true)
-    try {
-      const data = await apiRequest<Order[]>('/api/partner/orders')
-      setOrders(Array.isArray(data) ? data : [])
-    } catch (err) {
-      showToast('error', err instanceof ApiError ? err.message : 'Unable to load live orders.')
-    } finally {
-      setLoadingOrders(false)
-    }
-  }, [showToast])
+  const loadOrders = useCallback(
+    async (quiet = false) => {
+      if (!quiet) setLoadingOrders(true)
+      try {
+        const data = await apiRequest<Order[]>('/api/partner/orders')
+        setOrders(Array.isArray(data) ? data : [])
+      } catch (err) {
+        showToast('error', err instanceof ApiError ? err.message : 'Unable to load live orders.')
+      } finally {
+        if (!quiet) setLoadingOrders(false)
+      }
+    },
+    [showToast],
+  )
 
   const loadInventoryBundle = useCallback(async () => {
     setLoadingInventory(true)
@@ -300,7 +401,10 @@ export function PartnerHubPage() {
     setCopilotChatsOpen(false)
   }
 
-  const handleDeleteCopilotSession = async (sid: string) => {
+  const handleDeleteCopilotSession = async () => {
+    if (!deleteCopilotTarget) return
+    const sid = deleteCopilotTarget.id
+    setDeletingCopilotChat(true)
     try {
       await apiRequest(`${GENIE_BASE_URL}/api/partner/copilot/sessions/${encodeURIComponent(sid)}`, {
         method: 'DELETE',
@@ -309,9 +413,12 @@ export function PartnerHubPage() {
       if (copilotSessionId === sid) {
         handleNewCopilotChat()
       }
+      setDeleteCopilotTarget(null)
       showToast('info', 'Chat deleted.')
     } catch (err) {
       showToast('error', err instanceof ApiError ? err.message : 'Failed to delete chat.')
+    } finally {
+      setDeletingCopilotChat(false)
     }
   }
 
@@ -339,6 +446,8 @@ export function PartnerHubPage() {
     }
   }
 
+  const didInitTabRef = useRef(false)
+
   useEffect(() => {
     void loadRestaurant()
     void loadOrders()
@@ -346,27 +455,51 @@ export function PartnerHubPage() {
     void loadCopilotSessions(true)
   }, [loadRestaurant, loadOrders, loadInventoryBundle, loadCopilotSessions])
 
-  // Live cross-tab sync: keep dashboard fresh on tab switches, window focus & every 20s (never touches chat)
+  // Fetch tab-specific data only when switching tabs (not duplicating initial mount fetch)
   useEffect(() => {
-    if (activeTab === 'orders') void loadOrders()
+    if (!didInitTabRef.current) {
+      didInitTabRef.current = true
+      return
+    }
+    if (activeTab === 'orders') void loadOrders(true)
     if (activeTab === 'inventory') void loadInventoryBundle()
     if (activeTab === 'reviews') void loadReviews()
     if (activeTab === 'menu') setMenuRefreshKey((k) => k + 1)
   }, [activeTab, loadOrders, loadInventoryBundle, loadReviews])
 
+  // Real-time WebSocket push handler (zero polling timers, zero window-focus spam)
+  const handleRealtimeEvent = useCallback(
+    (item: AppNotificationItem) => {
+      const et = (item.event_type || '').toLowerCase()
+      if (et.includes('order') || et.includes('group')) {
+        void loadOrders(true)
+      }
+      if (et.includes('restaurant_status')) {
+        void loadRestaurant()
+      }
+      if (et.includes('menu')) {
+        setMenuRefreshKey((k) => k + 1)
+      }
+      if (et.includes('inventory') || et.includes('low_stock') || et.includes('po_')) {
+        void loadInventoryBundle()
+      }
+      if (et.includes('review')) {
+        void loadReviews()
+      }
+    },
+    [loadOrders, loadRestaurant, loadInventoryBundle, loadReviews],
+  )
+
+  // Resync quietly ONLY when WebSocket actually reconnects after a disconnect
   useEffect(() => {
-    const syncLive = () => {
-      void loadRestaurant()
-      if (activeTab === 'orders') void loadOrders()
-      if (activeTab === 'menu') setMenuRefreshKey((k) => k + 1)
-    }
-    window.addEventListener('focus', syncLive)
-    const timer = window.setInterval(syncLive, 20000)
-    return () => {
-      window.removeEventListener('focus', syncLive)
-      window.clearInterval(timer)
-    }
-  }, [activeTab, loadRestaurant, loadOrders])
+    if (!token) return
+    return subscribeOrdersRealtime(token, {
+      onReconnect: () => {
+        void loadRestaurant()
+        void loadOrders(true)
+      },
+    })
+  }, [token, loadRestaurant, loadOrders])
 
   useEffect(() => {
     if (activeTab === 'copilot') {
@@ -520,6 +653,120 @@ export function PartnerHubPage() {
     }
   }
 
+  const startPartnerGeminiRecording = useCallback(async () => {
+    if (!token || !isMediaRecorderSupported()) {
+      showToast('error', 'Microphone recording is not supported in this browser.')
+      return
+    }
+    try {
+      const recorder = createAudioRecorder()
+      audioRecorderRef.current = recorder
+      await recorder.start()
+      setVoiceActive(true)
+      setVoiceMode('gemini')
+    } catch {
+      showToast('error', 'Could not access microphone. Please allow mic permissions.')
+      setVoiceActive(false)
+      setVoiceMode('idle')
+    }
+  }, [token, showToast])
+
+  const stopPartnerVoice = useCallback(async () => {
+    if (voiceMode === 'speech' && voiceListenerRef.current) {
+      voiceListenerRef.current.stop()
+      voiceListenerRef.current = null
+      setVoiceActive(false)
+      setVoiceMode('idle')
+      return
+    }
+    if (voiceMode === 'gemini' && audioRecorderRef.current) {
+      const recorder = audioRecorderRef.current
+      audioRecorderRef.current = null
+      setVoiceActive(false)
+      setVoiceMode('transcribing')
+      try {
+        const blob = await recorder.stop()
+        if (!token) return
+        const result = await transcribeVoiceAudio(blob, {
+          apiBaseUrl: GENIE_BASE_URL,
+          token,
+          locale: voiceLocale,
+        })
+        if (result.transcript?.trim()) {
+          setCopilotInput((prev) =>
+            prev ? `${prev} ${result.transcript.trim()}` : result.transcript.trim(),
+          )
+          showToast('info', `Transcribed via ${result.provider || 'Gemini Flash'}`)
+        } else {
+          showToast('info', 'No speech detected — please try again.')
+        }
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Audio transcription failed.')
+      } finally {
+        setVoiceMode('idle')
+      }
+    }
+  }, [voiceMode, token, voiceLocale, showToast])
+
+  const togglePartnerMic = useCallback(() => {
+    if (voiceMode === 'transcribing') return
+    if (voiceActive) {
+      void stopPartnerVoice()
+      return
+    }
+    if (!preferGeminiVoice && isSpeechRecognitionSupported()) {
+      try {
+        const baseText = copilotInput.trim()
+        const listener = createVoiceListener({
+          locale: voiceLocale,
+          interimResults: true,
+          continuous: true,
+          onTranscript: (transcript) => {
+            setCopilotInput(baseText ? `${baseText} ${transcript}` : transcript)
+          },
+          onError: (code) => {
+            if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+              setVoiceActive(false)
+              setVoiceMode('idle')
+              voiceListenerRef.current = null
+              showToast('error', 'Microphone permission denied.')
+              return
+            }
+            if (code !== 'aborted' && code !== 'no-speech' && isMediaRecorderSupported()) {
+              setVoiceActive(false)
+              setVoiceMode('idle')
+              voiceListenerRef.current = null
+              showToast('info', 'Switching to Gemini audio recorder.')
+              void startPartnerGeminiRecording()
+            }
+          },
+          onEnd: () => {
+            setVoiceActive(false)
+            setVoiceMode('idle')
+            voiceListenerRef.current = null
+          },
+        })
+        voiceListenerRef.current = listener
+        listener.start()
+        setVoiceActive(true)
+        setVoiceMode('speech')
+        return
+      } catch {
+        // Fallback to Gemini recorder
+      }
+    }
+    void startPartnerGeminiRecording()
+  }, [
+    voiceMode,
+    voiceActive,
+    stopPartnerVoice,
+    preferGeminiVoice,
+    copilotInput,
+    voiceLocale,
+    showToast,
+    startPartnerGeminiRecording,
+  ])
+
   const sendCopilotMessage = async (rawText: string) => {
     const text = rawText.trim()
     if (!text || copilotBusy) return
@@ -611,6 +858,7 @@ export function PartnerHubPage() {
   }> = [
     { id: 'orders', label: 'Live Orders', icon: TbFlame, badge: activeOrderCount || undefined },
     { id: 'copilot', label: 'AI Ops Co-Pilot', icon: HiMiniSparkles },
+    { id: 'menu', label: 'Menu Availability', icon: TbToolsKitchen2 },
     {
       id: 'inventory',
       label: 'Kitchen Inventory & POs',
@@ -618,8 +866,104 @@ export function PartnerHubPage() {
       badge: lowStockCount + pendingPoCount || undefined,
     },
     { id: 'reviews', label: 'Dish Reviews & Sentiment', icon: HiMiniStar },
-    { id: 'menu', label: 'Menu Availability', icon: TbToolsKitchen2 },
+    { id: 'settings', label: 'Settings', icon: HiMiniCog6Tooth },
   ]
+
+  const filteredOrders = useMemo(
+    () =>
+      orderStatusFilter === 'ALL'
+        ? orders
+        : orders.filter((o) => o.status === orderStatusFilter),
+    [orders, orderStatusFilter],
+  )
+
+  const handleToggleAutoStatus = async () => {
+    if (!restaurant) return
+    setTogglingAutoStatus(true)
+    try {
+      const next = !(restaurant.auto_order_status ?? true)
+      const updated = await apiRequest<PartnerRestaurant>('/api/partner/restaurant', {
+        method: 'PATCH',
+        body: { auto_order_status: next },
+      })
+      setRestaurant(updated)
+      showToast(
+        'info',
+        next
+          ? 'Automatic order status updates enabled.'
+          : 'Manual mode enabled — you now control each order status.',
+      )
+    } catch (err) {
+      showToast('error', err instanceof ApiError ? err.message : 'Unable to switch status mode.')
+    } finally {
+      setTogglingAutoStatus(false)
+    }
+  }
+
+  const handleManualOrderStatus = async (orderId: string, nextStatus: OrderStatus) => {
+    setUpdatingOrderId(orderId)
+    try {
+      const updated = await apiRequest<Order>(
+        `/api/partner/orders/${encodeURIComponent(orderId)}/status`,
+        {
+          method: 'PATCH',
+          body: { status: nextStatus },
+        },
+      )
+      setOrders((prev) => prev.map((o) => (o.order_id === updated.order_id ? updated : o)))
+      showToast('success', `Order ${updated.order_id} updated to ${formatOrderStatus(updated.status)}.`)
+    } catch (err) {
+      showToast('error', err instanceof ApiError ? err.message : 'Could not update order status.')
+    } finally {
+      setUpdatingOrderId(null)
+    }
+  }
+
+  const handleSaveSettings = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    if (!settingsName.trim()) {
+      showToast('error', 'Restaurant name cannot be empty.')
+      return
+    }
+    setSavingSettings(true)
+    try {
+      const updated = await apiRequest<PartnerRestaurant>('/api/partner/restaurant', {
+        method: 'PATCH',
+        body: {
+          name: settingsName.trim(),
+          city: settingsCity,
+          cuisine: settingsCuisine,
+          open_hours: settingsHours.trim() || '10:00-23:00',
+          price_band: Math.min(4, Math.max(1, Number(settingsPriceBand) || 2)),
+          description: settingsDescription.trim(),
+        },
+      })
+      setRestaurant(updated)
+      showToast('success', 'Restaurant settings saved.')
+    } catch (err) {
+      showToast('error', err instanceof ApiError ? err.message : 'Failed to save settings.')
+    } finally {
+      setSavingSettings(false)
+    }
+  }
+
+  const handleSelectPartnerNotification = (item: AppNotificationItem) => {
+    const targetTab = item.payload?.tab
+    if (
+      targetTab === 'orders' ||
+      targetTab === 'copilot' ||
+      targetTab === 'menu' ||
+      targetTab === 'inventory' ||
+      targetTab === 'reviews' ||
+      targetTab === 'settings'
+    ) {
+      selectTab(targetTab)
+      if (targetTab === 'orders') void loadOrders()
+      if (targetTab === 'inventory') void loadInventoryBundle()
+      if (targetTab === 'reviews') void loadReviews()
+      if (targetTab === 'menu') setMenuRefreshKey((k) => k + 1)
+    }
+  }
 
   const selectTab = (tab: PartnerTab) => {
     setActiveTab(tab)
@@ -771,25 +1115,68 @@ export function PartnerHubPage() {
 
       {/* Main Operations Canvas */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Mobile Header Strip */}
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border-subtle bg-surface-elevated/95 px-4 py-3 backdrop-blur-md lg:hidden">
-          <div className="flex items-center gap-2.5">
+        {/* Unified Top Header Bar (Desktop + Mobile) — Notifications & Auto/Manual toggle at TOP RIGHT */}
+        <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-border-subtle bg-surface-elevated/95 px-4 py-2.5 backdrop-blur-md lg:px-8">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               aria-label="Open partner menu"
               onClick={() => setMobileNavOpen(true)}
-              className="rounded-lg border border-border-subtle bg-surface p-2 text-on-surface"
+              className="rounded-lg border border-border-subtle bg-surface p-2 text-on-surface lg:hidden"
             >
               <HiMiniBars3 className="h-5 w-5" />
             </button>
-            <BrandLogo compact />
-            <span className="truncate font-display text-[16px] font-semibold">
+            <span className="lg:hidden">
+              <BrandLogo compact />
+            </span>
+            <span className="truncate font-display text-[16px] font-semibold text-on-surface lg:text-[17px]">
               {restaurant?.name ?? 'Partner Hub'}
             </span>
+            <Badge variant={restaurant?.is_open ? 'success' : 'error'} className="hidden sm:inline-flex">
+              {restaurant?.is_open ? 'Open for Business' : 'Closed'}
+            </Badge>
           </div>
-          <Badge variant={restaurant?.is_open ? 'success' : 'error'}>
-            {restaurant?.is_open ? 'Open' : 'Closed'}
-          </Badge>
+
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            {/* Auto vs Manual Order Status Toggle */}
+            <div className="flex items-center gap-2 rounded-full border border-border-subtle bg-surface px-2.5 py-1.5 sm:px-3">
+              <span className="hidden text-[11px] font-semibold text-on-surface-muted sm:inline">
+                Order Flow:
+              </span>
+              <span
+                className={`text-[11px] font-semibold ${
+                  restaurant?.auto_order_status ?? true ? 'text-success' : 'text-primary'
+                }`}
+              >
+                {restaurant?.auto_order_status ?? true ? 'Auto' : 'Manual'}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Toggle automatic order status progression"
+                aria-checked={Boolean(restaurant?.auto_order_status ?? true)}
+                disabled={!restaurant || togglingAutoStatus}
+                onClick={() => void handleToggleAutoStatus()}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+                  restaurant?.auto_order_status ?? true ? 'bg-success' : 'bg-primary'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                    restaurant?.auto_order_status ?? true ? 'translate-x-4.5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Notification Bell anchored at TOP RIGHT (never clipped by sidebar) */}
+            <NotificationBell
+              panelAlign="right"
+              onToast={showToast}
+              onRealtimeEvent={handleRealtimeEvent}
+              onSelectNotification={handleSelectPartnerNotification}
+            />
+          </div>
         </header>
 
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -849,6 +1236,31 @@ export function PartnerHubPage() {
                 </div>
               </div>
 
+              {/* Status Filter Tabs */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {ORDER_FILTER_OPTIONS.map((opt) => {
+                  const count =
+                    opt.id === 'ALL'
+                      ? orders.length
+                      : orders.filter((o) => o.status === opt.id).length
+                  return (
+                    <Chip
+                      key={opt.id}
+                      active={orderStatusFilter === opt.id}
+                      tone={opt.id === 'DELIVERED' ? 'success' : 'primary'}
+                      onClick={() => setOrderStatusFilter(opt.id)}
+                    >
+                      {opt.label} ({count})
+                    </Chip>
+                  )
+                })}
+                {!(restaurant?.auto_order_status ?? true) && (
+                  <Badge variant="primary" className="ml-auto">
+                    Manual control active — use buttons on each card
+                  </Badge>
+                )}
+              </div>
+
               {loadingOrders ? (
                 <div className="space-y-3">
                   {[1, 2, 3].map((k) => (
@@ -858,11 +1270,13 @@ export function PartnerHubPage() {
                     />
                   ))}
                 </div>
-              ) : orders.length === 0 ? (
+              ) : filteredOrders.length === 0 ? (
                 <div className="rounded-2xl border border-border-subtle bg-surface-elevated p-10 text-center shadow-[var(--shadow-card)]">
                   <TbReceipt className="mx-auto h-8 w-8 text-on-surface-muted" />
                   <h2 className="mt-3 font-display text-xl font-semibold text-on-surface">
-                    No orders yet for this kitchen
+                    {orderStatusFilter === 'ALL'
+                      ? 'No orders yet for this kitchen'
+                      : `No ${formatOrderStatus(orderStatusFilter)} orders right now`}
                   </h2>
                   <p className="mt-1 text-[13px] text-on-surface-muted">
                     Orders placed by customers for {restaurant?.name ?? 'your restaurant'} appear
@@ -871,7 +1285,14 @@ export function PartnerHubPage() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  {orders.map((order) => (
+                  {filteredOrders.map((order) => {
+                    const nextAction = NEXT_ORDER_ACTION[order.status]
+                    const canCancel =
+                      order.status === 'PLACED' ||
+                      order.status === 'ACCEPTED' ||
+                      order.status === 'PREPARING'
+                    const isUpdating = updatingOrderId === order.order_id
+                    return (
                     <article
                       key={order.order_id}
                       className="rounded-2xl border border-border-subtle bg-surface-elevated p-5 shadow-[var(--shadow-card)]"
@@ -927,8 +1348,35 @@ export function PartnerHubPage() {
                           {formatINR(order.total_amount)}
                         </span>
                       </div>
+
+                      {!(restaurant?.auto_order_status ?? true) && (nextAction || canCancel) && (
+                        <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-border-subtle/70 pt-3">
+                          {nextAction && (
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              loading={isUpdating}
+                              onClick={() => void handleManualOrderStatus(order.order_id, nextAction.next)}
+                              className="flex-1"
+                            >
+                              {nextAction.label}
+                            </Button>
+                          )}
+                          {canCancel && (
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              disabled={isUpdating}
+                              onClick={() => void handleManualOrderStatus(order.order_id, 'CANCELLED')}
+                            >
+                              Cancel
+                            </Button>
+                          )}
+                        </div>
+                      )}
                     </article>
-                  ))}
+                    )
+                  })}
                 </div>
               )}
             </div>
@@ -1256,30 +1704,111 @@ export function PartnerHubPage() {
                       ))}
                     </div>
                   )}
+                  {voiceActive && (
+                    <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-primary/25 bg-surface-tint px-3 py-2 text-[12px] font-semibold text-primary">
+                      <span className="inline-flex min-w-0 items-center gap-2">
+                        <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-error animate-pulse" />
+                        <span className="truncate">
+                          {voiceMode === 'gemini'
+                            ? 'Recording continuously for Gemini Flash'
+                            : `Listening (${voiceLocale}) — won’t auto-close`}
+                        </span>
+                      </span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="font-mono text-[11.5px] tabular-nums">
+                          {formatVoiceTimer(voiceSeconds)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void stopPartnerVoice()}
+                          className="rounded-lg bg-error px-2.5 py-1 text-[11px] font-bold text-on-error"
+                        >
+                          Stop
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {voiceMode === 'transcribing' && (
+                    <div className="mb-2 flex items-center gap-2 rounded-xl bg-surface-elevated px-3 py-2 text-[12px] font-semibold text-on-surface">
+                      <TbLoader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                      <span>Transcribing with Gemini Flash…</span>
+                    </div>
+                  )}
                   <form
                     onSubmit={(e) => {
                       e.preventDefault()
                       void sendCopilotMessage(copilotInput)
                     }}
-                    className="flex items-center gap-2"
+                    className="flex flex-col gap-2 rounded-2xl border border-border-subtle bg-surface-elevated p-2 sm:flex-row sm:items-end"
                   >
-                    <input
-                      type="text"
+                    <textarea
+                      ref={copilotTextareaRef}
+                      rows={1}
                       value={copilotInput}
                       onChange={(e) => setCopilotInput(e.target.value)}
-                      placeholder="Ask about stock levels, negative reviews, or draft a restock PO…"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault()
+                          void sendCopilotMessage(copilotInput)
+                        }
+                      }}
+                      placeholder="Ask about stock levels, edit menu items, negative reviews, or draft a restock PO…"
                       disabled={copilotBusy}
-                      className="h-11 flex-1 rounded-xl border border-border-subtle bg-surface-elevated px-4 text-[13px] text-on-surface placeholder:text-on-surface-muted/70 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                      className="min-h-[42px] max-h-[140px] w-full flex-1 resize-none overflow-y-auto bg-transparent px-2.5 py-2 text-[13.5px] leading-relaxed text-on-surface placeholder:text-on-surface-muted/70 focus:outline-none"
                     />
-                    <Button
-                      type="submit"
-                      size="lg"
-                      loading={copilotBusy}
-                      disabled={!copilotInput.trim()}
-                    >
-                      <HiMiniPaperAirplane className="h-4 w-4" />
-                      Send
-                    </Button>
+                    <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-border-subtle/60 pt-2 sm:border-t-0 sm:pt-0 sm:justify-end">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setVoiceLocale((l) => (l === 'en-IN' ? 'hi-IN' : 'en-IN'))}
+                          className="rounded-xl border border-border-subtle bg-surface px-2.5 py-2 font-mono text-[11px] font-semibold text-on-surface hover:bg-surface-oat"
+                        >
+                          {voiceLocale}
+                        </button>
+                        {isSpeechRecognitionSupported() && isMediaRecorderSupported() && (
+                          <button
+                            type="button"
+                            onClick={() => setPreferGeminiVoice((v) => !v)}
+                            className={`inline-flex items-center gap-1 rounded-xl border px-2 py-2 font-mono text-[10.5px] font-semibold ${
+                              preferGeminiVoice
+                                ? 'border-primary/40 bg-surface-tint text-primary'
+                                : 'border-border-subtle bg-surface text-on-surface-muted'
+                            }`}
+                          >
+                            <TbWand className="h-3.5 w-3.5" />
+                            {preferGeminiVoice ? 'AI' : 'Live'}
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={togglePartnerMic}
+                          disabled={voiceMode === 'transcribing' || copilotBusy}
+                          aria-label={voiceActive ? 'Stop recording' : 'Start voice input'}
+                          className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-colors ${
+                            voiceActive
+                              ? 'border-error bg-error text-on-error ring-2 ring-error/25'
+                              : 'border-border-subtle bg-surface text-on-surface hover:border-primary/40 hover:bg-surface-tint hover:text-primary'
+                          } disabled:opacity-50`}
+                        >
+                          {voiceActive ? (
+                            <HiMiniStop className="h-4.5 w-4.5" />
+                          ) : (
+                            <HiMiniMicrophone className="h-4.5 w-4.5" />
+                          )}
+                        </button>
+                        <Button
+                          type="submit"
+                          size="md"
+                          loading={copilotBusy}
+                          disabled={!copilotInput.trim()}
+                        >
+                          <HiMiniPaperAirplane className="h-4 w-4" />
+                          Send
+                        </Button>
+                      </div>
+                    </div>
                   </form>
                 </div>
               </div>
@@ -1318,6 +1847,16 @@ export function PartnerHubPage() {
 
                 {loadingInventory && inventory.length === 0 ? (
                   <div className="p-6 text-[13px] text-on-surface-muted">Loading inventory…</div>
+                ) : inventory.length === 0 ? (
+                  <div className="p-10 text-center">
+                    <TbPackage className="mx-auto h-7 w-7 text-on-surface-muted/60" />
+                    <p className="mt-2 text-[13.5px] font-semibold text-on-surface">
+                      No inventory items yet
+                    </p>
+                    <p className="mt-0.5 text-[12px] text-on-surface-muted">
+                      Your kitchen starts completely clean. Add suppliers below or stock items as you grow.
+                    </p>
+                  </div>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[680px] text-left text-[13px]">
@@ -1994,6 +2533,141 @@ export function PartnerHubPage() {
               onToast={showToast}
             />
           )}
+
+          {/* TAB 6: RESTAURANT SETTINGS (Open Hours, Price Tier, Description, Order Status Mode) */}
+          {activeTab === 'settings' && (
+            <div className="max-w-2xl space-y-6 animate-fade-up">
+              <div>
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-primary">
+                  <HiMiniCog6Tooth className="h-3.5 w-3.5" />
+                  Kitchen Profile &amp; Preferences
+                </span>
+                <h1 className="mt-1 font-display text-3xl font-semibold tracking-tight text-on-surface">
+                  Restaurant Settings
+                </h1>
+              </div>
+
+              <form
+                onSubmit={(e) => void handleSaveSettings(e)}
+                className="space-y-4 rounded-2xl border border-border-subtle bg-surface-elevated p-6 shadow-[var(--shadow-card)]"
+              >
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <label className="block text-[12px] font-semibold text-on-surface-muted sm:col-span-2">
+                    Restaurant Name
+                    <input
+                      type="text"
+                      required
+                      value={settingsName}
+                      onChange={(e) => setSettingsName(e.target.value)}
+                      className="mt-1 h-10 w-full rounded-xl border border-border-subtle bg-surface px-3.5 text-[13px] font-normal text-on-surface focus:border-primary focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="block text-[12px] font-semibold text-on-surface-muted">
+                    City
+                    <select
+                      value={settingsCity}
+                      onChange={(e) => setSettingsCity(e.target.value)}
+                      className="mt-1 h-10 w-full rounded-xl border border-border-subtle bg-surface px-3 text-[13px] font-normal text-on-surface focus:border-primary focus:outline-none"
+                    >
+                      {CITIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block text-[12px] font-semibold text-on-surface-muted">
+                    Cuisine
+                    <select
+                      value={settingsCuisine}
+                      onChange={(e) => setSettingsCuisine(e.target.value)}
+                      className="mt-1 h-10 w-full rounded-xl border border-border-subtle bg-surface px-3 text-[13px] font-normal text-on-surface focus:border-primary focus:outline-none"
+                    >
+                      {CUISINES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block text-[12px] font-semibold text-on-surface-muted">
+                    Opening Hours
+                    <input
+                      type="text"
+                      required
+                      value={settingsHours}
+                      onChange={(e) => setSettingsHours(e.target.value)}
+                      placeholder="10:00-23:00"
+                      className="mt-1 h-10 w-full rounded-xl border border-border-subtle bg-surface px-3.5 font-mono text-[13px] text-on-surface focus:border-primary focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="block text-[12px] font-semibold text-on-surface-muted">
+                    Price Tier
+                    <select
+                      value={settingsPriceBand}
+                      onChange={(e) => setSettingsPriceBand(e.target.value)}
+                      className="mt-1 h-10 w-full rounded-xl border border-border-subtle bg-surface px-3 text-[13px] font-normal text-on-surface focus:border-primary focus:outline-none"
+                    >
+                      <option value="1">₹ Budget</option>
+                      <option value="2">₹₹ Moderate</option>
+                      <option value="3">₹₹₹ Premium</option>
+                      <option value="4">₹₹₹₹ Fine Dining</option>
+                    </select>
+                  </label>
+
+                  <label className="block text-[12px] font-semibold text-on-surface-muted sm:col-span-2">
+                    Kitchen Description
+                    <textarea
+                      rows={3}
+                      value={settingsDescription}
+                      onChange={(e) => setSettingsDescription(e.target.value)}
+                      placeholder="Share your specialties, sourcing, or signature dishes…"
+                      className="mt-1 w-full rounded-xl border border-border-subtle bg-surface p-3 text-[13px] font-normal text-on-surface focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex items-center justify-between rounded-xl border border-border-subtle bg-surface-oat/45 p-4">
+                  <div>
+                    <p className="text-[13px] font-semibold text-on-surface">
+                      Order Status Progression
+                    </p>
+                    <p className="text-[11.5px] text-on-surface-muted">
+                      {restaurant?.auto_order_status ?? true
+                        ? 'Automatic: orders advance through kitchen stages automatically.'
+                        : 'Manual: you advance or cancel each order manually in Live Orders.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(restaurant?.auto_order_status ?? true)}
+                    disabled={!restaurant || togglingAutoStatus}
+                    onClick={() => void handleToggleAutoStatus()}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+                      restaurant?.auto_order_status ?? true ? 'bg-success' : 'bg-primary'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                        restaurant?.auto_order_status ?? true ? 'translate-x-5.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex justify-end pt-2">
+                  <Button type="submit" variant="primary" size="md" loading={savingSettings}>
+                    Save Settings
+                  </Button>
+                </div>
+              </form>
+            </div>
+          )}
         </main>
       </div>
 
@@ -2066,7 +2740,7 @@ export function PartnerHubPage() {
                       <button
                         type="button"
                         aria-label={`Delete chat ${sess.title}`}
-                        onClick={() => void handleDeleteCopilotSession(sess.id)}
+                        onClick={() => setDeleteCopilotTarget(sess)}
                         className="rounded-lg p-1 text-on-surface-muted hover:bg-error-container hover:text-error"
                       >
                         <HiMiniTrash className="h-3.5 w-3.5" />
@@ -2079,6 +2753,20 @@ export function PartnerHubPage() {
           </aside>
         </div>
       )}
+
+      <ConfirmDialog
+        open={deleteCopilotTarget !== null}
+        title="Delete this Ops Co-Pilot chat?"
+        description={`"${deleteCopilotTarget?.title || 'Untitled chat'}" will be permanently removed from your saved partner chat history.`}
+        confirmLabel="Delete Chat"
+        cancelLabel="Keep Chat"
+        tone="danger"
+        loading={deletingCopilotChat}
+        onConfirm={() => void handleDeleteCopilotSession()}
+        onCancel={() => {
+          if (!deletingCopilotChat) setDeleteCopilotTarget(null)
+        }}
+      />
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>

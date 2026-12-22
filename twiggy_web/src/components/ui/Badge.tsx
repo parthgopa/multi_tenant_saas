@@ -90,6 +90,13 @@ export function SafeVerifiedBadge({ label = 'Allergen Safe' }: { label?: string 
 }
 
 export function RatingBadge({ rating }: { rating: number }) {
+  if (!rating || rating <= 0) {
+    return (
+      <Badge variant="oat">
+        New
+      </Badge>
+    )
+  }
   return (
     <Badge variant="warning" mono>
       <HiMiniStar className="h-3 w-3 text-warning" />

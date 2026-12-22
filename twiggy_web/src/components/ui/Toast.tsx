@@ -23,7 +23,7 @@ export function Toast({ toast, onDismiss }: { toast: ToastMessage | null; onDism
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-[90] max-w-sm animate-fade-up">
+    <div className="fixed top-[4.5rem] right-4 sm:top-20 sm:right-5 z-[95] max-w-sm animate-fade-up pointer-events-auto">
       <div
         role="status"
         className="flex items-center gap-2.5 rounded-xl border border-border-strong bg-surface-elevated px-4 py-3 text-[13px] font-medium text-on-surface shadow-[var(--shadow-float)]"

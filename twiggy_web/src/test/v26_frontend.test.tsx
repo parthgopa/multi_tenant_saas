@@ -17,6 +17,10 @@ import {
   resolveRestaurantImage,
 } from '../lib/images'
 import { ApiError, apiRequest } from '../lib/api'
+import {
+  __resetRealtimeConnectionsForTest,
+  subscribeOrdersRealtime,
+} from '../lib/realtime'
 import { CUISINES, type OrderPreview } from '../types/api'
 import { Badge, DietBadge, AllergenBadge, SafeVerifiedBadge } from '../components/ui/Badge'
 import { FoodThumb } from '../components/ui/FoodThumb'
@@ -226,5 +230,100 @@ describe('Stitch UI components', () => {
     const secondBtn = screen.getByRole('button', { name: /Yes, Confirm & Place/i })
     fireEvent.click(secondBtn)
     expect(onConfirm).toHaveBeenCalledWith(true)
+  })
+})
+
+describe('shared auto-reconnecting orders WebSocket manager', () => {
+  beforeEach(() => {
+    __resetRealtimeConnectionsForTest()
+    vi.useFakeTimers()
+  })
+
+  it('reuses one WebSocket across multiple subscribers and auto-reconnects after drops', () => {
+    const sockets: FakeSocket[] = []
+    class FakeSocket {
+      static CONNECTING = 0
+      static OPEN = 1
+      static CLOSING = 2
+      static CLOSED = 3
+      readyState = FakeSocket.CONNECTING
+      onopen: (() => void) | null = null
+      onmessage: ((e: { data: string }) => void) | null = null
+      onerror: (() => void) | null = null
+      onclose: (() => void) | null = null
+      sent: string[] = []
+      url: string
+      constructor(url: string) {
+        this.url = url
+        sockets.push(this)
+      }
+      send(data: string) {
+        this.sent.push(data)
+      }
+      close() {
+        this.readyState = FakeSocket.CLOSED
+        this.onclose?.()
+      }
+      triggerOpen() {
+        this.readyState = FakeSocket.OPEN
+        this.onopen?.()
+      }
+      triggerMessage(obj: unknown) {
+        this.onmessage?.({ data: JSON.stringify(obj) })
+      }
+      triggerUnexpectedDrop() {
+        this.readyState = FakeSocket.CLOSED
+        this.onclose?.()
+      }
+    }
+
+    vi.stubGlobal('WebSocket', FakeSocket)
+
+    const receivedA: unknown[] = []
+    const receivedB: unknown[] = []
+    const statuses: boolean[] = []
+    const reconnectSpy = vi.fn()
+
+    const unsubA = subscribeOrdersRealtime('tok-shared', {
+      onStatusChange: (c) => statuses.push(c),
+      onMessage: (m) => receivedA.push(m),
+      onReconnect: reconnectSpy,
+    })
+    const unsubB = subscribeOrdersRealtime('tok-shared', {
+      onMessage: (m) => receivedB.push(m),
+    })
+
+    // Only ONE underlying socket opened for both subscribers
+    expect(sockets).toHaveLength(1)
+    sockets[0].triggerOpen()
+    expect(statuses.at(-1)).toBe(true)
+    expect(reconnectSpy).not.toHaveBeenCalled()
+
+    // Fan-out to both subscribers
+    sockets[0].triggerMessage({
+      type: 'order_status_updated',
+      data: { id: 101, order_id: 'ORD-1', payload: { status: 'PREPARING' } },
+    })
+    expect(receivedA).toHaveLength(1)
+    expect(receivedB).toHaveLength(1)
+
+    // Simulate backend reload / unexpected socket drop -> auto-reconnects after backoff
+    sockets[0].triggerUnexpectedDrop()
+    expect(statuses.at(-1)).toBe(false)
+
+    vi.advanceTimersByTime(1100)
+    expect(sockets).toHaveLength(2)
+    sockets[1].triggerOpen()
+    expect(statuses.at(-1)).toBe(true)
+    expect(reconnectSpy).toHaveBeenCalledTimes(1)
+
+    // Unsubscribing first keeps socket open; unsubscribing last closes cleanly
+    unsubA()
+    expect(sockets[1].readyState).toBe(FakeSocket.OPEN)
+    unsubB()
+    expect(sockets[1].readyState).toBe(FakeSocket.CLOSED)
+
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
   })
 })

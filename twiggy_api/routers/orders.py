@@ -26,6 +26,7 @@ from models import (
     Cart,
     CartItem,
     Dish,
+    DishReview,
     FoodOrder,
     FoodOrderItem,
     OrderConfirmation,
@@ -59,6 +60,7 @@ def _to_order_response(
     restaurant_name: str,
     restaurant_image_url: str | None = None,
     dish_images: dict[str, str | None] | None = None,
+    is_reviewed: bool = False,
 ) -> OrderResponse:
     frac = _REMAINING_ETA_FRACTION.get(order.status, 0.0)
     remaining_eta = 0 if frac == 0.0 else max(1, int(round(order.eta_minutes * frac)))
@@ -91,6 +93,7 @@ def _to_order_response(
         remaining_eta_minutes=remaining_eta,
         delivery_address=order.delivery_address,
         cancellable=is_cancellable_status(order.status),
+        is_reviewed=bool(is_reviewed),
         created_at=order.created_at,
         updated_at=order.updated_at,
         cancelled_at=order.cancelled_at,
@@ -422,8 +425,8 @@ async def place_order(
         db,
         channel=f"user:{user.id}",
         order_id=loaded_order.id,
-        title=f"Order Placed — {rest.name}",
-        message=f"Order {loaded_order.id} (₹{total_amount}) confirmed. ETA ~{eta_minutes} mins.",
+        title=f"Order Confirmed — {rest.name}",
+        message=f"Thank you! Order {loaded_order.id} (₹{total_amount}) has been sent to the kitchen. Estimated delivery in ~{eta_minutes} mins.",
         event_type="order_placed",
         payload={
             "order_id": loaded_order.id,
@@ -432,6 +435,21 @@ async def place_order(
             "status": loaded_order.status,
             "total_amount": total_amount,
             "eta_minutes": eta_minutes,
+        },
+    )
+    await persist_and_broadcast(
+        db,
+        channel=f"partner:{rest.id}",
+        order_id=loaded_order.id,
+        title=f"New Order Received ({loaded_order.id})",
+        message=f"{user.full_name} placed an order worth ₹{total_amount}. Kindly accept and start preparing.",
+        event_type="partner_new_order",
+        payload={
+            "order_id": loaded_order.id,
+            "restaurant_id": rest.id,
+            "total_amount": total_amount,
+            "status": loaded_order.status,
+            "tab": "orders",
         },
     )
 
@@ -456,12 +474,25 @@ async def list_orders(
     )
     dish_ids = {it.dish_id for o in orders for it in o.items}
     dish_images = await _load_dish_images(db, dish_ids)
+    reviewed_order_ids = set(
+        (
+            await db.execute(
+                select(DishReview.order_id).where(
+                    DishReview.user_id == user.id,
+                    DishReview.order_id.is_not(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
     return [
         _to_order_response(
             o,
             o.restaurant.name if o.restaurant else o.restaurant_id,
             o.restaurant.image_url if o.restaurant else None,
             dish_images,
+            is_reviewed=o.id in reviewed_order_ids,
         )
         for o in orders
     ]
@@ -492,11 +523,20 @@ async def track_order(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{oid}' not found.")
 
     dish_images = await _load_dish_images(db, {it.dish_id for it in order.items})
+    reviewed_hit = (
+        await db.execute(
+            select(DishReview.id).where(
+                DishReview.user_id == order.user_id,
+                DishReview.order_id == order.id,
+            ).limit(1)
+        )
+    ).scalar_one_or_none()
     return _to_order_response(
         order,
         order.restaurant.name if order.restaurant else order.restaurant_id,
         order.restaurant.image_url if order.restaurant else None,
         dish_images,
+        is_reviewed=reviewed_hit is not None,
     )
 
 
@@ -553,9 +593,18 @@ async def cancel_order(
         channel=f"user:{user.id}",
         order_id=order.id,
         title=f"Order Cancelled — {rname}",
-        message=f"Order {order.id} has been cancelled.",
+        message=f"Order {order.id} has been cancelled. You can place a fresh order anytime.",
         event_type="order_cancelled",
         payload={"order_id": order.id, "status": "CANCELLED", "restaurant_id": order.restaurant_id},
+    )
+    await persist_and_broadcast(
+        db,
+        channel=f"partner:{order.restaurant_id}",
+        order_id=order.id,
+        title=f"Order Cancelled ({order.id})",
+        message=f"The customer has cancelled order {order.id}. Please pause preparation if not dispatched.",
+        event_type="partner_order_cancelled",
+        payload={"order_id": order.id, "status": "CANCELLED", "tab": "orders"},
     )
 
     dish_images = await _load_dish_images(db, {it.dish_id for it in order.items})

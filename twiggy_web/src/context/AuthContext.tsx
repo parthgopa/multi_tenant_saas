@@ -13,6 +13,19 @@ export interface SignupPayload {
   budget?: number
 }
 
+export interface PartnerSignupPayload {
+  email: string
+  password: string
+  full_name: string
+  restaurant_name: string
+  city: string
+  cuisine: string
+  open_hours: string
+  price_band: number
+  description?: string
+  address?: string
+}
+
 export interface ProfilePatchPayload {
   full_name?: string
   diet?: DietType
@@ -76,6 +89,7 @@ interface AuthContextValue {
   loading: boolean
   login: (email: string, password: string) => Promise<UserProfile>
   signup: (payload: SignupPayload) => Promise<UserProfile>
+  signupPartner: (payload: PartnerSignupPayload) => Promise<UserProfile>
   updateProfile: (patch: ProfilePatchPayload) => Promise<UserProfile>
   switchDemoPersona: (persona: DemoPersona) => Promise<UserProfile>
   refreshMe: () => Promise<UserProfile | null>
@@ -143,6 +157,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res.user
   }, [])
 
+  const signupPartner = useCallback(async (payload: PartnerSignupPayload): Promise<UserProfile> => {
+    const res = await apiRequest<AuthTokenResponse>('/api/auth/partner/signup', {
+      method: 'POST',
+      skipAuth: true,
+      body: payload,
+    })
+    setStoredToken(res.token)
+    setToken(res.token)
+    setUser(res.user)
+    return res.user
+  }, [])
+
   const updateProfile = useCallback(async (patch: ProfilePatchPayload): Promise<UserProfile> => {
     const updated = await apiRequest<UserProfile>('/api/auth/me', {
       method: 'PATCH',
@@ -172,6 +198,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loading,
         login,
         signup,
+        signupPartner,
         updateProfile,
         switchDemoPersona,
         refreshMe,

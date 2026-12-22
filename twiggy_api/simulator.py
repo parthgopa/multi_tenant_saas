@@ -22,10 +22,22 @@ from ws_manager import persist_and_broadcast
 logger = logging.getLogger("twiggy.simulator")
 
 STATUS_MESSAGES: dict[str, tuple[str, str]] = {
-    "ACCEPTED": ("Order Accepted", "Restaurant has accepted your order."),
-    "PREPARING": ("Preparing Food", "The kitchen is freshly preparing your dishes."),
-    "OUT_FOR_DELIVERY": ("Out for Delivery", "Your delivery partner is on the way!"),
-    "DELIVERED": ("Order Delivered", "Enjoy your meal! Order has been delivered."),
+    "ACCEPTED": (
+        "Order Accepted",
+        "Lovely! The kitchen has accepted your order and is getting started.",
+    ),
+    "PREPARING": (
+        "Preparing Your Meal",
+        "Our chef is freshly preparing your dishes right now.",
+    ),
+    "OUT_FOR_DELIVERY": (
+        "Out for Delivery",
+        "Your delivery partner is on the way — arriving shortly!",
+    ),
+    "DELIVERED": (
+        "Order Delivered",
+        "Your meal has arrived. Enjoy your food and do share a quick rating!",
+    ),
 }
 
 
@@ -70,13 +82,21 @@ async def advance_orders_once(
 
         rest_ids = {o.restaurant_id for o in orders}
         rest_rows = (
-            await db.execute(select(Restaurant.id, Restaurant.name).where(Restaurant.id.in_(rest_ids)))
+            await db.execute(
+                select(Restaurant.id, Restaurant.name, Restaurant.auto_order_status).where(
+                    Restaurant.id.in_(rest_ids)
+                )
+            )
         ).all()
-        rest_names = {rid: rname for rid, rname in rest_rows}
+        rest_names = {rid: rname for rid, rname, _ in rest_rows}
+        auto_mode_map = {rid: bool(auto_flag) for rid, _, auto_flag in rest_rows}
 
         broadcast_queue: list[tuple[str, str, str, str, dict]] = []
 
         for order in orders:
+            # Respect restaurant's Manual status control mode
+            if not auto_mode_map.get(order.restaurant_id, True):
+                continue
             old_status = order.status
             new_status = NEXT_STATUS_MAP.get(old_status)
             if not new_status:
@@ -149,6 +169,8 @@ class OrderLifecycleSimulator:
 
     def start(self) -> None:
         if os.getenv("TWIGGY_DISABLE_BG_SIMULATOR") == "1":
+            return
+        if os.getenv("ENABLE_ORDER_SIMULATOR", "true").strip().lower() in ("0", "false", "no", "off"):
             return
         if self._task is None or self._task.done():
             self._stop_event = asyncio.Event()

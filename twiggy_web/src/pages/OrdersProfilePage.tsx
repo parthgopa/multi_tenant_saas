@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   HiMiniArrowPath,
@@ -26,7 +26,6 @@ import { useCart } from '../context/CartContext'
 import { ApiError, apiRequest } from '../lib/api'
 import {
   ORDER_STEPS,
-  buildWsUrl,
   formatAllergenLabel,
   formatDietLabel,
   formatEta,
@@ -36,6 +35,7 @@ import {
   formatTimeShort,
   getOrderStepIndex,
 } from '../lib/format'
+import { subscribeOrdersRealtime } from '../lib/realtime'
 import { ALLERGENS, CITIES, type DietType, type Order, type OrderStatus } from '../types/api'
 
 const DIET_OPTIONS: DietType[] = ['veg', 'jain', 'eggetarian', 'nonveg']
@@ -120,42 +120,20 @@ export function OrdersProfilePage() {
     void loadOrders()
   }, [token, loadOrders])
 
-  // Real-time WebSocket updates for live order progress
-  const wsRef = useRef<WebSocket | null>(null)
+  // Shared auto-reconnecting WebSocket subscription for live order progress
   useEffect(() => {
     if (!token) return
-    let closedByCleanup = false
-    let pingTimer: number | undefined
-
-    const wsUrl = buildWsUrl(`/ws/orders?token=${encodeURIComponent(token)}`)
-    const ws = new WebSocket(wsUrl)
-    wsRef.current = ws
-
-    ws.onopen = () => {
-      if (closedByCleanup) return
-      setWsConnected(true)
-      pingTimer = window.setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send('ping')
-        }
-      }, 25000)
-    }
-
-    ws.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data as string) as {
-          type?: string
-          data?: {
-            order_id?: string
-            title?: string
-            message?: string
-            payload?: { order_id?: string; status?: OrderStatus }
-          }
-        }
-        if (msg.type === 'connected' || msg.type === 'pong') return
-
-        const payloadOrderId = msg.data?.payload?.order_id ?? msg.data?.order_id
-        const payloadStatus = msg.data?.payload?.status
+    return subscribeOrdersRealtime(token, {
+      onStatusChange: (connected) => {
+        setWsConnected(connected)
+      },
+      onReconnect: () => {
+        void loadOrders(true)
+      },
+      onMessage: (msg) => {
+        const payload = msg.data?.payload as { order_id?: string; status?: OrderStatus } | undefined
+        const payloadOrderId = payload?.order_id ?? msg.data?.order_id ?? undefined
+        const payloadStatus = payload?.status
 
         if (payloadOrderId && payloadStatus) {
           setOrders((prev) =>
@@ -173,33 +151,14 @@ export function OrdersProfilePage() {
             ),
           )
         }
-        if (msg.data?.message) {
-          showToast('info', msg.data.message)
+        // Quietly refresh server-authoritative order list for ETA, new orders, and status_history
+        const et = (msg.data?.event_type || msg.type || '').toLowerCase()
+        if (payloadOrderId || et.includes('order') || et.includes('group')) {
+          void loadOrders(true)
         }
-        // Refresh full server-authoritative order list for ETA & status_history
-        void loadOrders(true)
-      } catch {
-        // ignore malformed frames
-      }
-    }
-
-    ws.onclose = () => {
-      if (!closedByCleanup) setWsConnected(false)
-      if (pingTimer) window.clearInterval(pingTimer)
-    }
-
-    ws.onerror = () => {
-      if (!closedByCleanup) setWsConnected(false)
-    }
-
-    return () => {
-      closedByCleanup = true
-      if (pingTimer) window.clearInterval(pingTimer)
-      ws.close()
-      wsRef.current = null
-      setWsConnected(false)
-    }
-  }, [token, loadOrders, showToast])
+      },
+    })
+  }, [token, loadOrders])
 
   const activeOrders = useMemo(
     () => orders.filter((order) => isActiveOrder(order.status)),
@@ -269,15 +228,29 @@ export function OrdersProfilePage() {
       await apiRequest(`/api/dishes/${encodeURIComponent(reviewTarget.dishId)}/reviews`, {
         method: 'POST',
         body: {
+          order_id: reviewTarget.orderId,
           rating: reviewRating,
           comment: reviewComment.trim(),
         },
       })
-      showToast('success', `Review saved for ${reviewTarget.dishName}.`)
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.order_id === reviewTarget.orderId ? { ...o, is_reviewed: true } : o,
+        ),
+      )
+      showToast('success', `Thank you! Review saved for ${reviewTarget.dishName}.`)
       setReviewTarget(null)
       setReviewRating(5)
       setReviewComment('')
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.order_id === reviewTarget.orderId ? { ...o, is_reviewed: true } : o,
+          ),
+        )
+        setReviewTarget(null)
+      }
       showToast('error', err instanceof ApiError ? err.message : 'Unable to submit review.')
     } finally {
       setSubmittingReview(false)
@@ -656,23 +629,30 @@ export function OrdersProfilePage() {
                             </Button>
 
                             {order.status === 'DELIVERED' && order.items.length > 0 && (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => {
-                                  const firstDish = order.items[0]
-                                  setReviewTarget({
-                                    orderId: order.order_id,
-                                    dishId: firstDish.dish_id,
-                                    dishName: firstDish.dish_name,
-                                  })
-                                  setReviewRating(5)
-                                  setReviewComment('')
-                                }}
-                              >
-                                <HiMiniStar className="h-3.5 w-3.5 text-warning" />
-                                Rate Dish
-                              </Button>
+                              order.is_reviewed ? (
+                                <Badge variant="success">
+                                  <HiMiniCheckCircle className="h-3.5 w-3.5" />
+                                  Rated
+                                </Badge>
+                              ) : (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    const firstDish = order.items[0]
+                                    setReviewTarget({
+                                      orderId: order.order_id,
+                                      dishId: firstDish.dish_id,
+                                      dishName: firstDish.dish_name,
+                                    })
+                                    setReviewRating(5)
+                                    setReviewComment('')
+                                  }}
+                                >
+                                  <HiMiniStar className="h-3.5 w-3.5 text-warning" />
+                                  Rate Dish
+                                </Button>
+                              )
                             )}
                           </div>
 
@@ -707,7 +687,7 @@ export function OrdersProfilePage() {
                                     <span className="font-mono tabular-nums text-on-surface-muted">
                                       {formatINR(item.line_total)}
                                     </span>
-                                    {order.status === 'DELIVERED' && (
+                                    {order.status === 'DELIVERED' && !order.is_reviewed && (
                                       <button
                                         type="button"
                                         onClick={() => {

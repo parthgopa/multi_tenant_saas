@@ -516,6 +516,16 @@ async def add_group_order_item(
     await db.commit()
 
     resp = await _load_group_response(db, norm_code)
+    if user.id != group.host_user_id:
+        await persist_and_broadcast(
+            db,
+            channel=f"user:{group.host_user_id}",
+            order_id=None,
+            title=f"{user.full_name.split(' ')[0]} Added a Dish",
+            message=f"{req.quantity}× {dish.name} was added to your group order '{group.title}' ({norm_code}).",
+            event_type="group_item_added",
+            payload={"code": norm_code, "dish_id": dish.id},
+        )
     await persist_and_broadcast(
         db,
         channel=f"group:{norm_code}",
@@ -867,6 +877,19 @@ async def request_host_to_order(
     resp = await _load_group_response(db, norm_code)
     await persist_and_broadcast(
         db,
+        channel=f"user:{group.host_user_id}",
+        order_id=None,
+        title=f"Ready to Order — {group.title}",
+        message=f"{user.full_name} has requested you to place group order {norm_code}.",
+        event_type="group_order_requested",
+        payload={
+            "code": norm_code,
+            "requested_by_user_id": user.id,
+            "requested_by_name": user.full_name,
+        },
+    )
+    await persist_and_broadcast(
+        db,
         channel=f"group:{norm_code}",
         order_id=None,
         title=f"Ready to Order — {group.title}",
@@ -1141,10 +1164,10 @@ async def place_group_order(
         db,
         channel=f"user:{user.id}",
         order_id=loaded_order.id,
-        title=f"Group Order Placed — {rest.name}",
+        title=f"Group Order Confirmed — {rest.name}",
         message=(
-            f"Group order {group.code} → {loaded_order.id} (₹{total_amount}) confirmed. "
-            f"ETA ~{conf.eta_minutes} mins."
+            f"Thank you! Group order {group.code} → {loaded_order.id} (₹{total_amount}) has been placed. "
+            f"Estimated arrival in ~{conf.eta_minutes} mins."
         ),
         event_type="order_placed",
         payload={
@@ -1155,6 +1178,39 @@ async def place_group_order(
             "status": loaded_order.status,
             "total_amount": total_amount,
             "eta_minutes": conf.eta_minutes,
+        },
+    )
+    # Notify every other participating member in the group + the restaurant partner!
+    other_member_ids = sorted({gi.member_user_id for gi, _d in rows if gi.member_user_id != user.id})
+    for member_id in other_member_ids:
+        await persist_and_broadcast(
+            db,
+            channel=f"user:{member_id}",
+            order_id=loaded_order.id,
+            title=f"Group Order Confirmed — {group.title}",
+            message=f"{user.full_name} placed your group order {group.code} from {rest.name} (₹{total_amount}).",
+            event_type="group_order_placed",
+            payload={
+                "code": norm_code,
+                "order_id": loaded_order.id,
+                "status": "PLACED",
+                "total_amount": total_amount,
+                "eta_minutes": conf.eta_minutes,
+            },
+        )
+    await persist_and_broadcast(
+        db,
+        channel=f"partner:{rest.id}",
+        order_id=loaded_order.id,
+        title=f"Group Order Received ({loaded_order.id})",
+        message=f"{group.title} ({len(other_member_ids) + 1} diners, ₹{total_amount}) has been placed. Kindly begin preparation.",
+        event_type="partner_new_order",
+        payload={
+            "order_id": loaded_order.id,
+            "group_code": group.code,
+            "restaurant_id": rest.id,
+            "total_amount": total_amount,
+            "tab": "orders",
         },
     )
     await persist_and_broadcast(

@@ -1,4 +1,4 @@
-import { HiMiniChatBubbleLeftRight, HiMiniPlus, HiMiniXMark } from 'react-icons/hi2'
+import { HiMiniChatBubbleLeftRight, HiMiniPlus, HiMiniTrash, HiMiniXMark } from 'react-icons/hi2'
 import { TbClock } from 'react-icons/tb'
 import { formatRelativeTime } from '../../lib/format'
 import type { GenieSessionSummary } from '../../types/api'
@@ -11,6 +11,7 @@ interface RecentChatsDrawerProps {
   activeSessionId: string | null
   onSelect: (id: string) => void
   onNewChat: () => void
+  onDelete?: (session: GenieSessionSummary) => void
   onClose: () => void
 }
 
@@ -20,6 +21,7 @@ export function RecentChatsDrawer({
   activeSessionId,
   onSelect,
   onNewChat,
+  onDelete,
   onClose,
 }: RecentChatsDrawerProps) {
   if (!open) return null
@@ -87,35 +89,52 @@ export function RecentChatsDrawer({
                 const isActive = s.id === activeSessionId
                 return (
                   <li key={s.id}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelect(s.id)
-                        onClose()
-                      }}
-                      className={`w-full rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                    <div
+                      className={`group flex items-start gap-1.5 rounded-xl border px-3 py-2.5 transition-colors ${
                         isActive
                           ? 'border-primary/40 bg-surface-tint text-on-surface'
                           : 'border-transparent bg-transparent hover:border-border-subtle hover:bg-surface-oat/70'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <p className="line-clamp-1 text-[13px] font-semibold text-on-surface">
-                          {s.title || 'Untitled chat'}
-                        </p>
-                        {s.pending_confirmation_id && (
-                          <Badge variant={s.pending_high_value ? 'warning' : 'primary'} className="shrink-0">
-                            Pending
-                          </Badge>
-                        )}
-                      </div>
-                      <div className="mt-1 flex items-center gap-1.5 text-[11px] text-on-surface-muted">
-                        <TbClock className="h-3 w-3 shrink-0" />
-                        <span className="font-mono tabular-nums">
-                          {formatRelativeTime(s.updated_at || s.created_at)}
-                        </span>
-                      </div>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelect(s.id)
+                          onClose()
+                        }}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="line-clamp-1 text-[13px] font-semibold text-on-surface">
+                            {s.title || 'Untitled chat'}
+                          </p>
+                          {s.pending_confirmation_id && (
+                            <Badge variant={s.pending_high_value ? 'warning' : 'primary'} className="shrink-0">
+                              Pending
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5 text-[11px] text-on-surface-muted">
+                          <TbClock className="h-3 w-3 shrink-0" />
+                          <span className="font-mono tabular-nums">
+                            {formatRelativeTime(s.updated_at || s.created_at)}
+                          </span>
+                        </div>
+                      </button>
+                      {onDelete && (
+                        <button
+                          type="button"
+                          aria-label={`Delete chat ${s.title || 'Untitled chat'}`}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onDelete(s)
+                          }}
+                          className="shrink-0 rounded-lg p-1.5 text-on-surface-muted hover:bg-error-container hover:text-error"
+                        >
+                          <HiMiniTrash className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </li>
                 )
               })}

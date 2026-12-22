@@ -15,6 +15,7 @@ import { apiRequest } from '../../lib/api'
 import { formatDietLabel, formatINR } from '../../lib/format'
 import type { ContextSuggestionResponse } from '../../types/api'
 import { BrandLogo } from '../ui/BrandLogo'
+import { NotificationBell, type AppNotificationItem } from '../ui/NotificationBell'
 import { Toast, type ToastMessage } from '../ui/Toast'
 import { CartDrawer } from './CartDrawer'
 
@@ -82,14 +83,19 @@ export function CustomerShell({
     <div className={`min-h-screen bg-surface text-on-surface flex flex-col ${fullHeight ? 'h-screen overflow-hidden' : ''}`}>
       {/* Clean Unified Top Navigation Bar — ZERO permanent sidebars */}
       <header className="sticky top-0 z-50 border-b border-border-subtle bg-surface/95 backdrop-blur-md">
-        <div className="mx-auto grid h-16 max-w-7xl grid-cols-[auto_1fr_auto] items-center gap-3 px-4 sm:px-6">
-          <div className="flex items-center gap-3.5 min-w-0">
+        <div className="mx-auto flex md:grid h-14 sm:h-16 max-w-7xl md:grid-cols-[auto_1fr_auto] items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6">
+          <div className="flex items-center gap-2 sm:gap-3.5 min-w-0 shrink-0">
             <button
               type="button"
               onClick={() => navigate('/explore')}
               className="flex shrink-0 items-center focus-visible:outline-none"
             >
-              <BrandLogo />
+              <span className="sm:hidden">
+                <BrandLogo compact />
+              </span>
+              <span className="hidden sm:inline-flex">
+                <BrandLogo />
+              </span>
             </button>
 
             {user && (
@@ -136,8 +142,26 @@ export function CustomerShell({
             ))}
           </nav>
 
-          {/* Right Actions: Cart Pill + User Menu */}
-          <div className="flex items-center justify-self-end gap-2">
+          {/* Right Actions: Cart Pill + Notification Bell + User Menu */}
+          <div className="flex items-center justify-self-end gap-1.5 sm:gap-2">
+            {user && user.role !== 'partner' && (
+              <NotificationBell
+                onToast={handleShowToast}
+                onSelectNotification={(item: AppNotificationItem) => {
+                  const groupCode =
+                    typeof item.payload?.code === 'string'
+                      ? item.payload.code
+                      : typeof item.payload?.group_code === 'string'
+                        ? item.payload.group_code
+                        : null
+                  if (groupCode && item.event_type.includes('group')) {
+                    navigate(`/group/${encodeURIComponent(groupCode)}`)
+                  } else if (item.order_id || item.event_type.includes('order')) {
+                    navigate('/orders')
+                  }
+                }}
+              />
+            )}
             {user && user.role !== 'partner' && (
               <button
                 type="button"

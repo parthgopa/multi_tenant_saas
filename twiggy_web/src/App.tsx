@@ -13,7 +13,7 @@ import RestaurantDetailPage from './pages/RestaurantDetailPage'
 function WarmLoadingSplash() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-surface px-6 text-center">
-      <BrandLogo subtitle="Food Concierge" />
+      <BrandLogo />
       <div className="mt-5 h-1.5 w-36 overflow-hidden rounded-full bg-surface-oat">
         <div className="h-full w-1/2 animate-pulse rounded-full bg-primary" />
       </div>

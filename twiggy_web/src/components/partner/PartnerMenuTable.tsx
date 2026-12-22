@@ -587,14 +587,16 @@ export function PartnerMenuTable({
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-xl animate-fade-up overflow-hidden rounded-2xl border border-border-subtle bg-surface-elevated shadow-[var(--shadow-float)]">
-            <div className="flex items-center justify-between border-b border-border-subtle bg-surface px-5 py-4">
+          <div className="flex max-h-[90vh] w-full max-w-xl animate-fade-up flex-col overflow-hidden rounded-2xl border border-border-subtle bg-surface-elevated shadow-[var(--shadow-float)]">
+            <div className="flex shrink-0 items-center justify-between border-b border-border-subtle bg-surface px-5 py-4">
               <div>
                 <h2 className="font-headline text-[20px] font-semibold text-on-surface">
                   {modalMode === 'create' ? 'Add New Dish' : `Edit ${editingDish?.name ?? 'Dish'}`}
                 </h2>
                 <p className="text-[12px] text-on-surface-muted">
-                  Changes sync instantly to customer menus, MCP tools &amp; Genie AI.
+                  {modalMode === 'create'
+                    ? 'New dishes start as "New" (unrated) until customers review them.'
+                    : 'Changes sync instantly to customer menus, MCP tools & Genie AI.'}
                 </p>
               </div>
               <button
@@ -609,7 +611,7 @@ export function PartnerMenuTable({
 
             <form
               onSubmit={(e) => void handleSaveForm(e)}
-              className="max-h-[75vh] overflow-y-auto px-5 py-4 space-y-4 scrollbar-thin"
+              className="flex-1 overflow-y-auto px-5 py-4 space-y-4 scrollbar-thin"
             >
               {/* Image Preview + Upload */}
               <div className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-3.5 sm:flex-row sm:items-center">

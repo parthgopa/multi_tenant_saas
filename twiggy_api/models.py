@@ -43,6 +43,7 @@ class Restaurant(Base):
     rating: Mapped[float] = mapped_column(Float, nullable=False, index=True)
     open_hours: Mapped[str] = mapped_column(String(32), nullable=False, default="10:00-23:00")
     is_open: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    auto_order_status: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     price_band: Mapped[int] = mapped_column(Integer, nullable=False, default=2, index=True)
     slug: Mapped[Optional[str]] = mapped_column(String(180), nullable=True, unique=True, index=True)
     image_url: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -363,6 +364,12 @@ class DishReview(Base):
     user_id: Mapped[Optional[str]] = mapped_column(
         String(36),
         ForeignKey("twiggy_users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    order_id: Mapped[Optional[str]] = mapped_column(
+        String(24),
+        ForeignKey("food_orders.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )

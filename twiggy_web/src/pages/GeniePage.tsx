@@ -11,23 +11,29 @@ import {
   HiMiniSpeakerXMark,
   HiMiniSparkles,
   HiMiniStop,
+  HiMiniTrash,
   HiMiniUserGroup,
 } from 'react-icons/hi2'
-import { TbCloudRain, TbLoader2, TbSun, TbTemperature, TbWand } from 'react-icons/tb'
+import { TbClock, TbCloudRain, TbLoader2, TbSun, TbTemperature, TbWand } from 'react-icons/tb'
 import { CustomerShell } from '../components/layout/CustomerShell'
 import { LiveOrderCard } from '../components/genie/LiveOrderCard'
+import { OrderHistoryCards, type OrderHistoryCardData } from '../components/genie/OrderHistoryCards'
 import { OrderPreviewCard } from '../components/genie/OrderPreviewCard'
 import { RecentChatsDrawer } from '../components/genie/RecentChatsDrawer'
 import { ToolTracePill } from '../components/genie/ToolTracePill'
 import { Badge } from '../components/ui/Badge'
+import { Button } from '../components/ui/Button'
+import { ConfirmDialog } from '../components/ui/ConfirmDialog'
 import { FoodThumb } from '../components/ui/FoodThumb'
 import { useAuth } from '../context/AuthContext'
 import { useCart } from '../context/CartContext'
 import { ApiError, GENIE_BASE_URL, apiRequest, streamGenieSse } from '../lib/api'
-import { buildWsUrl } from '../lib/format'
+import { buildWsUrl, formatRelativeTime } from '../lib/format'
+import { subscribeOrdersRealtime } from '../lib/realtime'
 import {
   createAudioRecorder,
   createVoiceListener,
+  formatVoiceTimer,
   isMediaRecorderSupported,
   isSpeechRecognitionSupported,
   isSpeechSynthesisSupported,
@@ -46,9 +52,72 @@ import type {
   GenieSessionSummary,
   GenieToolTrace,
   GroupOrder,
+  Order,
   OrderPreview,
+  OrderStatus,
 } from '../types/api'
 import type { ToastMessage } from '../components/ui/Toast'
+
+const ORDER_STATUS_RANK: Record<string, number> = {
+  PLACED: 1,
+  ACCEPTED: 2,
+  PREPARING: 3,
+  OUT_FOR_DELIVERY: 4,
+  DELIVERED: 5,
+  CANCELLED: 6,
+}
+
+function isNonTerminalOrderStatus(status?: string): boolean {
+  return status === 'PLACED' || status === 'ACCEPTED' || status === 'PREPARING' || status === 'OUT_FOR_DELIVERY'
+}
+
+function upsertOrderEventMessage(
+  prev: GenieMessageItem[],
+  data: GenieOrderEventData,
+): GenieMessageItem[] {
+  const existingIdx = prev.findIndex((m) => {
+    if (m.role !== 'order_event') return false
+    const ev = asOrderEvent(m)
+    return ev?.order_id === data.order_id
+  })
+  if (existingIdx >= 0) {
+    const existing = prev[existingIdx]
+    const existingEv = asOrderEvent(existing)
+    const oldRank = ORDER_STATUS_RANK[existingEv?.status ?? ''] ?? 0
+    const newRank = ORDER_STATUS_RANK[data.status] ?? 0
+    if (newRank < oldRank) return prev
+    const updatedEv: GenieOrderEventData = {
+      order_id: data.order_id,
+      restaurant_id: data.restaurant_id ?? existingEv?.restaurant_id,
+      restaurant_name: data.restaurant_name ?? existingEv?.restaurant_name,
+      status: data.status,
+      title: data.title || existingEv?.title || 'Order Update',
+      message: data.message || existingEv?.message || '',
+      event_type: data.event_type || existingEv?.event_type || 'order_status',
+      created_at: data.created_at || existingEv?.created_at || new Date().toISOString(),
+    }
+    const next = [...prev]
+    next[existingIdx] = {
+      ...existing,
+      content: updatedEv.message || updatedEv.title,
+      meta: { ...existing.meta, order_event: updatedEv },
+      created_at: updatedEv.created_at,
+    }
+    return next
+  }
+
+  return [
+    ...prev,
+    {
+      id: `ws-${data.order_id}`,
+      role: 'order_event',
+      content: data.message || data.title || `Order ${data.status}`,
+      tool_calls: [],
+      meta: { order_event: data },
+      created_at: data.created_at || new Date().toISOString(),
+    },
+  ]
+}
 
 const QUICK_PROMPTS = [
   'Spicy veg under ₹300',
@@ -103,6 +172,8 @@ export default function GeniePage() {
   const [messages, setMessages] = useState<GenieMessageItem[]>([])
   const [chatsOpen, setChatsOpen] = useState(false)
   const [loadingSession, setLoadingSession] = useState(false)
+  const [deleteChatTarget, setDeleteChatTarget] = useState<GenieSessionSummary | null>(null)
+  const [deletingChat, setDeletingChat] = useState(false)
 
   const [weatherCtx, setWeatherCtx] = useState<ContextSuggestionResponse | null>(null)
   const [input, setInput] = useState('')
@@ -116,6 +187,7 @@ export default function GeniePage() {
   const [locale, setLocale] = useState<VoiceLocale>('en-IN')
   const [voiceActive, setVoiceActive] = useState(false)
   const [voiceMode, setVoiceMode] = useState<'idle' | 'speech' | 'gemini' | 'transcribing'>('idle')
+  const [voiceSeconds, setVoiceSeconds] = useState(0)
   const [preferGeminiVoice, setPreferGeminiVoice] = useState(() => !isSpeechRecognitionSupported())
   const [speakingMsgId, setSpeakingMsgId] = useState<string | number | null>(null)
   const [toast, setToast] = useState<ToastMessage | null>(null)
@@ -160,16 +232,28 @@ export default function GeniePage() {
         setSessionId(id)
         const found = sessions.find((s) => s.id === id)
         if (found) setSessionTitle(found.title || 'Genie Session')
-        setMessages(msgs)
+        // Collapse repeated order_event rows for the same order_id into one live card
+        let collapsed: GenieMessageItem[] = []
+        for (const m of msgs) {
+          if (m.role === 'order_event') {
+            const ev = asOrderEvent(m)
+            if (ev) {
+              collapsed = upsertOrderEventMessage(collapsed, ev)
+              continue
+            }
+          }
+          collapsed.push(m)
+        }
+        setMessages(collapsed)
 
         const placedIds: Record<string, boolean> = {}
         const hvIds: Record<string, boolean> = {}
         wsSeenRef.current.clear()
 
-        for (const m of msgs) {
+        for (const m of collapsed) {
           if (m.role === 'order_event') {
             const ev = asOrderEvent(m)
-            if (ev) wsSeenRef.current.add(`${ev.order_id}:${ev.status}:${ev.created_at}`)
+            if (ev) wsSeenRef.current.add(`${ev.order_id}:${ev.status}`)
           }
           const ord = m.meta?.order as { confirmation_id?: string } | undefined
           if (ord?.confirmation_id) placedIds[ord.confirmation_id] = true
@@ -202,7 +286,7 @@ export default function GeniePage() {
       .then((res) => {
         if (!cancelled) setWeatherCtx(res)
       })
-      .catch(() => {})
+      .catch(() => { })
     return () => {
       cancelled = true
     }
@@ -245,19 +329,8 @@ export default function GeniePage() {
             }
             if (parsed.type === 'order_status_card' && parsed.data?.order_id) {
               const data = parsed.data
-              const dedupeKey = `${data.order_id}:${data.status}:${data.created_at}`
-              if (wsSeenRef.current.has(dedupeKey)) return
-              wsSeenRef.current.add(dedupeKey)
-
-              const cardMsg: GenieMessageItem = {
-                id: `ws-${dedupeKey}`,
-                role: 'order_event',
-                content: data.message || data.title || `Order ${data.status}`,
-                tool_calls: [],
-                meta: { order_event: data },
-                created_at: data.created_at || new Date().toISOString(),
-              }
-              setMessages((prev) => [...prev, cardMsg])
+              wsSeenRef.current.add(`${data.order_id}:${data.status}`)
+              setMessages((prev) => upsertOrderEventMessage(prev, data))
             }
           } catch {
             // ignore pong / non-json keepalives
@@ -287,6 +360,95 @@ export default function GeniePage() {
     }
   }, [sessionId, token])
 
+  // Shared auto-reconnecting /ws/orders listener so LiveOrderCard updates in-place instantaneously
+  useEffect(() => {
+    if (!token || !user) return
+    return subscribeOrdersRealtime(token, {
+      onMessage: (parsed) => {
+        const d = parsed.data
+        const payload = d?.payload as { order_id?: string; status?: OrderStatus; restaurant_name?: string } | undefined
+        const orderId = payload?.order_id ?? d?.order_id ?? undefined
+        const status = payload?.status
+        if (!orderId || !status) return
+
+        const evData: GenieOrderEventData = {
+          order_id: orderId,
+          restaurant_name: payload?.restaurant_name,
+          status,
+          title: d?.title || `Order ${status}`,
+          message: d?.message || '',
+          event_type: d?.event_type || parsed.type || 'order_status',
+          created_at: d?.created_at || new Date().toISOString(),
+        }
+        setMessages((prev) => {
+          const hasCard = prev.some((m) => m.role === 'order_event' && asOrderEvent(m)?.order_id === orderId)
+          if (!hasCard) return prev
+          return upsertOrderEventMessage(prev, evData)
+        })
+      },
+    })
+  }, [token, user?.id])
+
+  // Lightweight fallback sync while any order card in this chat is still active
+  const activeCardOrderIds = useMemo(() => {
+    const ids: string[] = []
+    for (const m of messages) {
+      if (m.role !== 'order_event') continue
+      const ev = asOrderEvent(m)
+      if (ev && isNonTerminalOrderStatus(ev.status)) {
+        ids.push(ev.order_id)
+      }
+    }
+    return ids.join(',')
+  }, [messages])
+
+  useEffect(() => {
+    if (!token || !activeCardOrderIds) return
+    const trackedIds = new Set(activeCardOrderIds.split(',').filter(Boolean))
+
+    const syncActiveOrderCards = async () => {
+      try {
+        const list = await apiRequest<Order[]>('/api/orders')
+        if (!Array.isArray(list)) return
+        setMessages((prev) => {
+          let next = prev
+          for (const ord of list) {
+            if (!trackedIds.has(ord.order_id)) continue
+            const latestNote = ord.status_history?.length
+              ? ord.status_history[ord.status_history.length - 1]?.note
+              : undefined
+            next = upsertOrderEventMessage(next, {
+              order_id: ord.order_id,
+              restaurant_id: ord.restaurant_id,
+              restaurant_name: ord.restaurant_name,
+              status: ord.status,
+              title:
+                ord.status === 'DELIVERED'
+                  ? `Order Delivered — ${ord.restaurant_name}`
+                  : ord.status === 'CANCELLED'
+                    ? `Order Cancelled — ${ord.restaurant_name}`
+                    : `${ord.restaurant_name}`,
+              message:
+                latestNote ||
+                (ord.status === 'DELIVERED'
+                  ? `Your order ${ord.order_id} has been delivered. Enjoy your meal!`
+                  : `Live status updated to ${ord.status.replace(/_/g, ' ')}.`),
+              event_type: `order_${ord.status.toLowerCase()}`,
+              created_at: ord.updated_at || ord.created_at,
+            })
+          }
+          return next
+        })
+      } catch {
+        // silent fallback
+      }
+    }
+
+    void syncActiveOrderCards()
+    const timer = window.setInterval(() => void syncActiveOrderCards(), 5000)
+    return () => window.clearInterval(timer)
+  }, [token, activeCardOrderIds])
+
   // Cleanup voice/TTS/SSE on unmount
   useEffect(() => {
     return () => {
@@ -296,6 +458,24 @@ export default function GeniePage() {
       stopSpeaking()
     }
   }, [])
+
+  // Live MM:SS voice timer while recording continuously
+  useEffect(() => {
+    if (!voiceActive) {
+      setVoiceSeconds(0)
+      return
+    }
+    const id = window.setInterval(() => setVoiceSeconds((s) => s + 1), 1000)
+    return () => window.clearInterval(id)
+  }, [voiceActive])
+
+  // Auto-grow composer textarea so dictated/long messages remain fully visible on mobile
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`
+  }, [input])
 
   const handleNewChat = useCallback(() => {
     streamAbortRef.current?.abort()
@@ -310,6 +490,27 @@ export default function GeniePage() {
     setStreaming(false)
     textareaRef.current?.focus()
   }, [])
+
+  const handleConfirmDeleteChat = useCallback(async () => {
+    if (!deleteChatTarget) return
+    setDeletingChat(true)
+    try {
+      await apiRequest(
+        `${GENIE_BASE_URL}/api/genie/sessions/${encodeURIComponent(deleteChatTarget.id)}`,
+        { method: 'DELETE' },
+      )
+      setSessions((prev) => prev.filter((s) => s.id !== deleteChatTarget.id))
+      if (sessionId === deleteChatTarget.id) {
+        handleNewChat()
+      }
+      showToast('info', 'Chat deleted.')
+      setDeleteChatTarget(null)
+    } catch (err) {
+      showToast('error', err instanceof ApiError ? err.message : 'Unable to delete chat.')
+    } finally {
+      setDeletingChat(false)
+    }
+  }, [deleteChatTarget, sessionId, handleNewChat, showToast])
 
   const handleInviteFriends = async () => {
     if (!user) {
@@ -510,6 +711,9 @@ export default function GeniePage() {
                 : null
               const preview = data.preview as OrderPreview | undefined
               const order = data.order as { confirmation_id?: string } | undefined
+              const historyCards = Array.isArray(data.history_cards)
+                ? (data.history_cards as OrderHistoryCardData[])
+                : undefined
               const hvPrompted = Boolean(data.high_value_prompted)
               const pendingConfId =
                 typeof data.pending_confirmation_id === 'string'
@@ -533,7 +737,11 @@ export default function GeniePage() {
                     content: m.content || finalReply || '',
                     spoken_reply: spoken ?? m.spoken_reply,
                     tool_calls: finalTraces ?? m.tool_calls,
-                    meta: preview ? { ...m.meta, preview } : m.meta,
+                    meta: {
+                      ...m.meta,
+                      ...(preview ? { preview } : {}),
+                      ...(historyCards && historyCards.length > 0 ? { history_cards: historyCards } : {}),
+                    },
                   }
                 }),
               )
@@ -679,6 +887,7 @@ export default function GeniePage() {
         const listener = createVoiceListener({
           locale,
           interimResults: true,
+          continuous: true,
           onTranscript: (transcript, isFinal) => {
             const combined = baseText ? `${baseText} ${transcript}` : transcript
             setInput(combined)
@@ -687,11 +896,18 @@ export default function GeniePage() {
             }
           },
           onError: (code) => {
-            setVoiceActive(false)
-            setVoiceMode('idle')
-            voiceListenerRef.current = null
+            if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+              setVoiceActive(false)
+              setVoiceMode('idle')
+              voiceListenerRef.current = null
+              showToast('error', 'Microphone permission denied. Please allow mic access.')
+              return
+            }
             if (code !== 'aborted' && code !== 'no-speech' && isMediaRecorderSupported()) {
-              showToast('info', 'Switching to Gemini audio recorder for better accuracy.')
+              setVoiceActive(false)
+              setVoiceMode('idle')
+              voiceListenerRef.current = null
+              showToast('info', 'Switching to Gemini audio recorder for continuous capture.')
               void startGeminiRecording()
             }
           },
@@ -739,23 +955,118 @@ export default function GeniePage() {
       onDismissToast={() => setToast(null)}
       onShowToast={showToast}
     >
-      <div className="mx-auto flex h-full w-full max-w-4xl flex-col px-4 pt-3 pb-4 sm:px-6 min-h-0">
-        {/* Slim Context Bar — NO permanent sidebars */}
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border-subtle bg-surface-elevated px-3.5 py-2 shadow-[var(--shadow-card)]">
-          <div className="flex min-w-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setChatsOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 text-[12px] font-semibold text-on-surface hover:bg-surface-oat"
-            >
-              <HiMiniChatBubbleLeftRight className="h-3.5 w-3.5 text-primary" />
-              <span>Chats</span>
-            </button>
-            <div className="min-w-0">
-              <p className="truncate text-[13px] font-semibold text-on-surface">{sessionTitle}</p>
+      <div className="mx-auto flex h-full w-full max-w-7xl gap-5 px-3 sm:px-6 pt-2.5 sm:pt-3 pb-3 sm:pb-4 min-h-0">
+        {/* Desktop Persistent Left Recent Chats Rail (fills empty left area) */}
+        <aside className="hidden lg:flex w-64 shrink-0 flex-col overflow-hidden rounded-2xl border border-border-subtle bg-surface-elevated shadow-[var(--shadow-card)]">
+          <div className="flex items-center justify-between border-b border-border-subtle bg-surface px-4 py-3">
+            <div className="flex items-center gap-2">
+              <HiMiniChatBubbleLeftRight className="h-4 w-4 text-primary" />
+              <h2 className="font-headline text-[15px] font-semibold text-on-surface">
+                Previous Chats
+              </h2>
             </div>
+            <span className="rounded-full bg-surface-oat px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums text-on-surface-muted">
+              {sessions.length}
+            </span>
+          </div>
+
+          <div className="border-b border-border-subtle bg-surface/50 p-2.5">
+            <Button
+              variant="primary"
+              size="sm"
+              className="w-full"
+              onClick={handleNewChat}
+            >
+              <HiMiniPlus className="h-4 w-4" />
+              New Genie Chat
+            </Button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2 scrollbar-thin">
+            {sessions.length === 0 ? (
+              <div className="px-3 py-10 text-center">
+                <HiMiniChatBubbleLeftRight className="mx-auto h-6 w-6 text-on-surface-muted/45" />
+                <p className="mt-2 text-[12px] font-semibold text-on-surface">No saved chats yet</p>
+                <p className="mt-0.5 text-[11px] text-on-surface-muted">
+                  Ask Genie anything to save conversations here.
+                </p>
+              </div>
+            ) : (
+              <ul className="space-y-1">
+                {sessions.map((s) => {
+                  const isActive = s.id === sessionId
+                  return (
+                    <li key={s.id}>
+                      <div
+                        className={`group flex items-start gap-1 rounded-xl border px-2.5 py-2 transition-colors ${
+                          isActive
+                            ? 'border-primary/40 bg-surface-tint text-on-surface'
+                            : 'border-transparent hover:border-border-subtle hover:bg-surface-oat/65'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void selectSession(s.id)}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="flex items-start justify-between gap-1.5">
+                            <p className="line-clamp-1 text-[12.5px] font-semibold text-on-surface">
+                              {s.title || 'Untitled chat'}
+                            </p>
+                            {s.pending_confirmation_id && (
+                              <Badge
+                                variant={s.pending_high_value ? 'warning' : 'primary'}
+                                className="shrink-0"
+                              >
+                                Pending
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1 text-[10.5px] text-on-surface-muted">
+                            <TbClock className="h-3 w-3 shrink-0" />
+                            <span className="font-mono tabular-nums">
+                              {formatRelativeTime(s.updated_at || s.created_at)}
+                            </span>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete chat ${s.title || 'Untitled chat'}`}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setDeleteChatTarget(s)
+                          }}
+                          className="shrink-0 rounded-lg p-1 text-on-surface-muted opacity-65 transition hover:bg-error-container hover:text-error hover:opacity-100"
+                        >
+                          <HiMiniTrash className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </div>
+        </aside>
+
+        {/* Main Chat Workspace */}
+        <div className="flex min-w-0 flex-1 flex-col min-h-0">
+          {/* Slim Responsive Context Bar */}
+          <div className="mb-2.5 flex items-center justify-between gap-2 rounded-2xl border border-border-subtle bg-surface-elevated px-2.5 sm:px-3.5 py-2 shadow-[var(--shadow-card)]">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setChatsOpen(true)}
+                className="inline-flex lg:hidden shrink-0 items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 text-[12px] font-semibold text-on-surface hover:bg-surface-oat"
+              >
+                <HiMiniChatBubbleLeftRight className="h-3.5 w-3.5 text-primary" />
+                <span>Chats</span>
+              </button>
+            <p className="min-w-0 truncate text-[12.5px] sm:text-[13px] font-semibold text-on-surface">
+              {sessionTitle}
+            </p>
             {weatherCtx && (
-              <Badge variant="oat" className="hidden sm:inline-flex shrink-0">
+              <Badge variant="oat" className="hidden md:inline-flex shrink-0">
                 {weatherCtx.weather.is_rainy ? (
                   <TbCloudRain className="h-3.5 w-3.5 text-primary" />
                 ) : weatherCtx.weather.condition === 'hot' ? (
@@ -807,11 +1118,10 @@ export default function GeniePage() {
                     setSpeakingMsgId(null)
                   }
                 }}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
-                  autoSpeak
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${autoSpeak
                     ? 'border-primary/40 bg-surface-tint text-primary'
                     : 'border-border-subtle bg-surface text-on-surface-muted hover:text-on-surface'
-                }`}
+                  }`}
               >
                 {autoSpeak ? (
                   <HiMiniSpeakerWave className="h-4 w-4" />
@@ -968,17 +1278,25 @@ export default function GeniePage() {
                         />
                       )}
 
+                      {Array.isArray(msg.meta?.history_cards) &&
+                        (msg.meta.history_cards as OrderHistoryCardData[]).length > 0 && (
+                          <OrderHistoryCards
+                            cards={msg.meta.history_cards as OrderHistoryCardData[]}
+                            onOpenOrders={() => navigate('/orders')}
+                            onOpenGroup={(code) => navigate(`/group/${encodeURIComponent(code)}`)}
+                          />
+                        )}
+
                       {msg.content && isSpeechSynthesisSupported() && (
                         <div className="mt-2 flex items-center justify-end border-t border-border-subtle/60 pt-1.5">
                           <button
                             type="button"
                             onClick={() => handleSpeakMessage(msg.id, speakableText)}
                             aria-label={isThisSpeaking ? 'Stop speaking' : 'Read reply aloud'}
-                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                              isThisSpeaking
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold transition-colors ${isThisSpeaking
                                 ? 'bg-surface-tint text-primary'
                                 : 'text-on-surface-muted hover:bg-surface-oat hover:text-on-surface'
-                            }`}
+                              }`}
                           >
                             {isThisSpeaking ? (
                               <>
@@ -1003,27 +1321,41 @@ export default function GeniePage() {
           )}
         </div>
 
-        {/* Floating Dual-Engine Voice Composer */}
+        {/* Floating Responsive Continuous Voice Composer (Gemini-style manual stop) */}
         <div className="shrink-0 pt-2">
-          <div className="rounded-2xl border border-border-strong bg-surface-elevated p-2.5 shadow-[var(--shadow-float)]">
+          <div className="rounded-2xl border border-border-strong bg-surface-elevated p-2.5 sm:p-3 shadow-[var(--shadow-float)]">
             {voiceActive && (
-              <div className="mb-2 flex items-center justify-between rounded-xl bg-surface-tint px-3 py-1.5 text-[12px] font-semibold text-primary">
-                <span className="inline-flex items-center gap-2">
-                  <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
-                  {voiceMode === 'gemini'
-                    ? 'Recording audio for Gemini 2.5 Flash… tap stop when done'
-                    : `Listening (${locale}) — speak naturally…`}
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-primary/25 bg-surface-tint px-3 py-2 text-[12px] font-semibold text-primary">
+                <span className="inline-flex min-w-0 items-center gap-2">
+                  <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-error animate-pulse" />
+                  <span className="truncate">
+                    {voiceMode === 'gemini'
+                      ? 'Recording continuously for Gemini Flash'
+                      : `Listening (${locale}) — won’t auto-close`}
+                  </span>
                 </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="font-mono text-[11.5px] tabular-nums">
+                    {formatVoiceTimer(voiceSeconds)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void stopVoiceCapture()}
+                    className="rounded-lg bg-error px-2.5 py-1 text-[11px] font-bold text-on-error hover:opacity-90"
+                  >
+                    Stop
+                  </button>
+                </div>
               </div>
             )}
             {voiceMode === 'transcribing' && (
-              <div className="mb-2 flex items-center gap-2 rounded-xl bg-surface-oat px-3 py-1.5 text-[12px] font-semibold text-on-surface">
+              <div className="mb-2 flex items-center gap-2 rounded-xl bg-surface-oat px-3 py-2 text-[12px] font-semibold text-on-surface">
                 <TbLoader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                <span>Transcribing Hinglish / dish names with Gemini Flash…</span>
+                <span>Transcribing your voice accurately with Gemini Flash…</span>
               </div>
             )}
 
-            <div className="flex items-end gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <textarea
                 ref={textareaRef}
                 rows={1}
@@ -1033,79 +1365,82 @@ export default function GeniePage() {
                 placeholder={
                   locale === 'hi-IN'
                     ? 'Ask in Hindi or Hinglish (e.g. "spicy paneer under 300")…'
-                    : 'Ask Genie for safe meals, repeat orders, or live ETA…'
+                    : 'Ask Anything'
                 }
                 disabled={streaming}
-                className="max-h-28 flex-1 resize-none bg-transparent px-2 py-2 text-[14px] text-on-surface placeholder:text-on-surface-muted/75 focus:outline-none disabled:opacity-60"
+                className="min-h-[42px] max-h-[140px] w-full flex-1 resize-none overflow-y-auto bg-transparent px-2 py-2 text-[14px] leading-relaxed text-on-surface placeholder:text-on-surface-muted/75 focus:outline-none disabled:opacity-60"
               />
 
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setLocale((l) => (l === 'en-IN' ? 'hi-IN' : 'en-IN'))}
-                  title="Switch voice locale"
-                  className="rounded-xl border border-border-subtle bg-surface px-2.5 py-2 font-mono text-[11px] font-semibold text-on-surface hover:bg-surface-oat"
-                >
-                  {locale}
-                </button>
-
-                {isSpeechRecognitionSupported() && isMediaRecorderSupported() && (
+              <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-border-subtle/60 pt-2 sm:border-t-0 sm:pt-0 sm:justify-end">
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setPreferGeminiVoice((v) => !v)}
-                    title={
-                      preferGeminiVoice
-                        ? 'Using Gemini 2.5 Flash audio transcription'
-                        : 'Using live browser captions (click for Gemini Flash audio)'
-                    }
-                    className={`hidden sm:inline-flex items-center gap-1 rounded-xl border px-2 py-2 font-mono text-[10.5px] font-semibold transition-colors ${
-                      preferGeminiVoice
-                        ? 'border-primary/40 bg-surface-tint text-primary'
-                        : 'border-border-subtle bg-surface text-on-surface-muted hover:text-on-surface'
-                    }`}
+                    onClick={() => setLocale((l) => (l === 'en-IN' ? 'hi-IN' : 'en-IN'))}
+                    title="Switch voice locale"
+                    className="rounded-xl border border-border-subtle bg-surface px-2.5 py-2 font-mono text-[11px] font-semibold text-on-surface hover:bg-surface-oat"
                   >
-                    <TbWand className="h-3.5 w-3.5" />
-                    {preferGeminiVoice ? 'AI' : 'Live'}
+                    {locale}
                   </button>
-                )}
 
-                <button
-                  type="button"
-                  onClick={handleToggleMic}
-                  disabled={voiceMode === 'transcribing' || streaming}
-                  aria-label={voiceActive ? 'Stop recording' : 'Start voice input'}
-                  className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-colors ${
-                    voiceActive
-                      ? 'border-error bg-error text-on-error'
-                      : 'border-border-subtle bg-surface text-on-surface hover:border-primary/40 hover:bg-surface-tint hover:text-primary'
-                  } disabled:opacity-50`}
-                >
-                  {voiceActive ? (
-                    <HiMiniStop className="h-4.5 w-4.5" />
-                  ) : (
-                    <HiMiniMicrophone className="h-4.5 w-4.5" />
+                  {isSpeechRecognitionSupported() && isMediaRecorderSupported() && (
+                    <button
+                      type="button"
+                      onClick={() => setPreferGeminiVoice((v) => !v)}
+                      title={
+                        preferGeminiVoice
+                          ? 'Using Gemini 2.5 Flash audio transcription'
+                          : 'Using live browser captions (click for Gemini Flash audio)'
+                      }
+                      className={`inline-flex items-center gap-1 rounded-xl border px-2 py-2 font-mono text-[10.5px] font-semibold transition-colors ${preferGeminiVoice
+                          ? 'border-primary/40 bg-surface-tint text-primary'
+                          : 'border-border-subtle bg-surface text-on-surface-muted hover:text-on-surface'
+                        }`}
+                    >
+                      <TbWand className="h-3.5 w-3.5" />
+                      {preferGeminiVoice ? 'AI' : 'Live'}
+                    </button>
                   )}
-                </button>
+                </div>
 
-                <button
-                  type="button"
-                  disabled={!input.trim() || streaming}
-                  onClick={() => void sendMessage(input)}
-                  aria-label="Send message"
-                  className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-on-primary shadow-xs transition hover:bg-primary-hover disabled:bg-surface-oat disabled:text-on-surface-muted"
-                >
-                  {streaming ? (
-                    <TbLoader2 className="h-4.5 w-4.5 animate-spin" />
-                  ) : (
-                    <HiMiniArrowUp className="h-4.5 w-4.5" />
-                  )}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleToggleMic}
+                    disabled={voiceMode === 'transcribing' || streaming}
+                    aria-label={voiceActive ? 'Stop recording' : 'Start voice input'}
+                    className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-colors ${voiceActive
+                        ? 'border-error bg-error text-on-error shadow-sm ring-2 ring-error/25'
+                        : 'border-border-subtle bg-surface text-on-surface hover:border-primary/40 hover:bg-surface-tint hover:text-primary'
+                      } disabled:opacity-50`}
+                  >
+                    {voiceActive ? (
+                      <HiMiniStop className="h-4.5 w-4.5" />
+                    ) : (
+                      <HiMiniMicrophone className="h-4.5 w-4.5" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!input.trim() || streaming}
+                    onClick={() => void sendMessage(input)}
+                    aria-label="Send message"
+                    className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-on-primary shadow-xs transition hover:bg-primary-hover disabled:bg-surface-oat disabled:text-on-surface-muted"
+                  >
+                    {streaming ? (
+                      <TbLoader2 className="h-4.5 w-4.5 animate-spin" />
+                    ) : (
+                      <HiMiniArrowUp className="h-4.5 w-4.5" />
+                    )}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-          <p className="mt-1.5 text-center text-[11px] text-on-surface-muted">
+          <p className="mt-1.5 text-center text-[10.5px] sm:text-[11px] text-on-surface-muted">
             Allergens &amp; diet rules verified server-side via MCP · Orders &gt; ₹2,000 require double confirmation
           </p>
+        </div>
         </div>
       </div>
 
@@ -1115,7 +1450,22 @@ export default function GeniePage() {
         activeSessionId={sessionId}
         onSelect={(id) => void selectSession(id)}
         onNewChat={handleNewChat}
+        onDelete={(s) => setDeleteChatTarget(s)}
         onClose={() => setChatsOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={deleteChatTarget !== null}
+        title="Delete this conversation?"
+        description={`"${deleteChatTarget?.title || 'Untitled chat'}" will be permanently removed from your saved Genie history.`}
+        confirmLabel="Delete Chat"
+        cancelLabel="Keep Chat"
+        tone="danger"
+        loading={deletingChat}
+        onConfirm={() => void handleConfirmDeleteChat()}
+        onCancel={() => {
+          if (!deletingChat) setDeleteChatTarget(null)
+        }}
       />
     </CustomerShell>
   )
