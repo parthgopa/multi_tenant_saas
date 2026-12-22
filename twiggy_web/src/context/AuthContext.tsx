@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { apiRequest, getStoredToken, setStoredToken } from '../lib/api'
-import type { AuthTokenResponse, DietType, EvalTokenResponse, UserProfile } from '../types/api'
+import type { AuthTokenResponse, DietType, UserProfile } from '../types/api'
 
 export interface SignupPayload {
   email: string
@@ -153,22 +153,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const switchDemoPersona = useCallback(async (persona: DemoPersona): Promise<UserProfile> => {
-    const res = await apiRequest<EvalTokenResponse>('/api/eval/token', {
+    const res = await apiRequest<AuthTokenResponse>('/api/auth/demo-login', {
       method: 'POST',
       skipAuth: true,
-      body: {
-        diet: persona.diet,
-        allergens: persona.allergens,
-        city: persona.city,
-        budget: persona.budget,
-        full_name: persona.full_name,
-        address: persona.address,
-      },
+      body: { persona: persona.id },
     })
     setStoredToken(res.token)
     setToken(res.token)
-    setUser(res.profile)
-    return res.profile
+    setUser(res.user)
+    return res.user
   }, [])
 
   return (

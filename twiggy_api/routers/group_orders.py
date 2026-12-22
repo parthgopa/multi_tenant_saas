@@ -46,6 +46,7 @@ from schemas import (
     OrderItemResponse,
     OrderResponse,
     PlaceGroupOrderRequest,
+    UpdateGroupItemQuantityRequest,
     UpdateGroupPermissionsRequest,
 )
 from security import get_current_user
@@ -536,14 +537,15 @@ async def add_group_order_item(
     return resp
 
 
-@router.delete("/{code}/items/{item_id}", response_model=GroupOrderResponse)
-async def remove_group_order_item(
+@router.patch("/{code}/items/{item_id}", response_model=GroupOrderResponse)
+async def update_group_order_item_quantity(
     code: str,
     item_id: int,
+    req: UpdateGroupItemQuantityRequest,
     user: TwiggyUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> GroupOrderResponse:
-    """Remove an item from a group order (strictly item owner OR group host only)."""
+    """Update item quantity (item owner, host, or any member when allow_member_checkout is ON)."""
     norm_code = _normalize_code(code)
     group = (
         await db.execute(
@@ -571,7 +573,102 @@ async def remove_group_order_item(
             detail=f"Item {item_id} not found in group '{norm_code}'.",
         )
 
-    if item.member_user_id != user.id and group.host_user_id != user.id:
+    is_host = user.id == group.host_user_id
+    is_owner = item.member_user_id == user.id
+    member_can_edit = bool(getattr(group, "allow_member_checkout", True))
+    if not (is_host or is_owner or member_can_edit):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have permission to edit this member's item.",
+        )
+
+    if req.quantity == 0:
+        await db.delete(item)
+        await db.flush()
+        remaining = list(
+            (
+                await db.execute(
+                    select(GroupOrderItem.id).where(GroupOrderItem.group_code == norm_code)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not remaining:
+            group.restaurant_id = None
+        action_label = "item_removed"
+        event_msg = f"{user.full_name} removed an item from the group order."
+    else:
+        item.quantity = req.quantity
+        action_label = "quantity_updated"
+        event_msg = f"{user.full_name} updated quantity to {req.quantity}x."
+
+    group.confirmation_id = None
+    group.status = "OPEN"
+    group.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+
+    resp = await _load_group_response(db, norm_code)
+    await persist_and_broadcast(
+        db,
+        channel=f"group:{norm_code}",
+        order_id=None,
+        title=f"Group Updated — {group.title}",
+        message=event_msg,
+        event_type="group_updated",
+        payload={
+            "code": norm_code,
+            "action": action_label,
+            "actor_user_id": user.id,
+            "actor_name": user.full_name,
+            "item_id": item_id,
+            "item_count": resp.item_count,
+            "total_amount": resp.total_amount,
+            "status": resp.status,
+        },
+    )
+    return resp
+
+
+@router.delete("/{code}/items/{item_id}", response_model=GroupOrderResponse)
+async def remove_group_order_item(
+    code: str,
+    item_id: int,
+    user: TwiggyUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> GroupOrderResponse:
+    """Remove an item (item owner, host, or any member when allow_member_checkout is ON)."""
+    norm_code = _normalize_code(code)
+    group = (
+        await db.execute(
+            select(GroupOrder).where(GroupOrder.code == norm_code).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if group is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Group order '{norm_code}' not found.",
+        )
+    _assert_group_mutable(group)
+
+    item = (
+        await db.execute(
+            select(GroupOrderItem).where(
+                GroupOrderItem.id == item_id,
+                GroupOrderItem.group_code == norm_code,
+            )
+        )
+    ).scalar_one_or_none()
+    if item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Item {item_id} not found in group '{norm_code}'.",
+        )
+
+    is_host = user.id == group.host_user_id
+    is_owner = item.member_user_id == user.id
+    member_can_edit = bool(getattr(group, "allow_member_checkout", True))
+    if not (is_host or is_owner or member_can_edit):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only the item owner or the group host can remove this item.",

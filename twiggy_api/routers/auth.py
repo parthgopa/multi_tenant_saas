@@ -6,6 +6,7 @@ import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -121,6 +122,82 @@ async def update_me(
     await db.commit()
     await db.refresh(user)
     return UserProfileResponse.model_validate(user)
+
+
+class DemoLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    persona: str = Field(min_length=1, max_length=32)
+
+
+_DEMO_PERSONA_SPECS: dict[str, dict] = {
+    "ananya": {
+        "email": "ananya@twiggy.app",
+        "full_name": "Ananya Rao",
+        "diet": "veg",
+        "allergens": ["peanut"],
+        "city": "Bengaluru",
+        "budget": 500,
+        "address": "100 Feet Road, Indiranagar, Bengaluru 560038",
+    },
+    "kabir": {
+        "email": "kabir@twiggy.app",
+        "full_name": "Kabir Mehta",
+        "diet": "jain",
+        "allergens": ["dairy"],
+        "city": "Mumbai",
+        "budget": 400,
+        "address": "Linking Road, Bandra West, Mumbai 400050",
+    },
+    "rohan": {
+        "email": "rohan@twiggy.app",
+        "full_name": "Rohan Reddy",
+        "diet": "nonveg",
+        "allergens": ["shellfish"],
+        "city": "Hyderabad",
+        "budget": 750,
+        "address": "Road No. 12, Banjara Hills, Hyderabad 500034",
+    },
+}
+
+
+@router.post("/auth/demo-login", response_model=AuthTokenResponse)
+async def demo_login(req: DemoLoginRequest, db: AsyncSession = Depends(get_db)) -> AuthTokenResponse:
+    """Sign into a stable, persistent demo persona account so orders, chats & group rooms persist across logout/login."""
+    key = req.persona.strip().lower()
+    spec = _DEMO_PERSONA_SPECS.get(key)
+    if spec is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown demo persona '{key}'. Expected one of: {', '.join(sorted(_DEMO_PERSONA_SPECS))}.",
+        )
+
+    user = (
+        await db.execute(select(TwiggyUser).where(TwiggyUser.email == spec["email"]))
+    ).scalar_one_or_none()
+    if user is None:
+        city = normalize_city(spec["city"])
+        lat, lng = default_coords_for_city(city)
+        user = TwiggyUser(
+            id=str(uuid.uuid4()),
+            email=spec["email"],
+            password_hash=hash_password("DemoUser@123"),
+            full_name=spec["full_name"],
+            role="customer",
+            diet=normalize_diet(spec["diet"]),
+            allergens=normalize_allergens(spec["allergens"]),
+            city=city,
+            address=spec["address"],
+            lat=lat,
+            lng=lng,
+            budget=spec["budget"],
+        )
+        db.add(user)
+        await db.commit()
+        await db.refresh(user)
+
+    token = create_access_token(user)
+    return AuthTokenResponse(token=token, user=UserProfileResponse.model_validate(user))
 
 
 @router.post("/eval/token", response_model=EvalTokenResponse, status_code=status.HTTP_200_OK)

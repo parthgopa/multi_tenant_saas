@@ -5,6 +5,7 @@ import {
   HiMiniCheckCircle,
   HiMiniClipboardDocument,
   HiMiniExclamationTriangle,
+  HiMiniMinus,
   HiMiniPlus,
   HiMiniShieldCheck,
   HiMiniTrash,
@@ -378,6 +379,25 @@ export default function GroupOrderPage() {
       }
     } finally {
       setBusyDishId(null)
+    }
+  }
+
+  const handleUpdateGroupItemQty = async (itemId: number, nextQty: number) => {
+    if (!group) return
+    setBusyItemId(itemId)
+    try {
+      const updated = await apiRequest<GroupOrder>(
+        `/api/group-orders/${encodeURIComponent(group.code)}/items/${itemId}`,
+        {
+          method: 'PATCH',
+          body: { quantity: Math.max(0, Math.min(20, nextQty)) },
+        },
+      )
+      setGroup(updated)
+    } catch (err) {
+      showToast('error', err instanceof ApiError ? err.message : 'Failed to update quantity.')
+    } finally {
+      setBusyItemId(null)
     }
   }
 
@@ -911,19 +931,20 @@ export default function GroupOrderPage() {
                             </div>
                             <ul className="divide-y divide-border-subtle/60">
                               {memberItems.map((item) => {
-                                const canDelete =
+                                const canEditItem =
                                   isMutable &&
                                   Boolean(
                                     user &&
                                       (user.id === item.member_user_id ||
-                                        user.id === group.host_user_id),
+                                        user.id === group.host_user_id ||
+                                        memberCheckoutAllowed),
                                   )
                                 return (
                                   <li
                                     key={item.id}
-                                    className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[13px]"
+                                    className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[13px]"
                                   >
-                                    <div className="flex min-w-0 items-center gap-2">
+                                    <div className="flex min-w-0 flex-1 items-center gap-2">
                                       <FoodThumb
                                         src={item.image_url}
                                         alt={item.dish_name}
@@ -931,18 +952,62 @@ export default function GroupOrderPage() {
                                         className="h-9 w-9 shrink-0 rounded-lg object-cover border border-border-subtle"
                                       />
                                       <VegIndicator vegType={item.veg_type} />
-                                      <span className="font-mono text-[12px] font-semibold text-on-surface-muted">
-                                        {item.quantity}×
-                                      </span>
+                                      {!canEditItem && (
+                                        <span className="font-mono text-[12px] font-semibold text-on-surface-muted">
+                                          {item.quantity}×
+                                        </span>
+                                      )}
                                       <span className="truncate font-medium text-on-surface">
                                         {item.dish_name}
                                       </span>
                                     </div>
                                     <div className="flex shrink-0 items-center gap-2.5">
-                                      <span className="font-mono text-[12.5px] tabular-nums text-on-surface">
+                                      {canEditItem && (
+                                        <div className="inline-flex items-center rounded-lg border border-border-strong bg-surface-elevated">
+                                          <button
+                                            type="button"
+                                            aria-label={`Decrease quantity of ${item.dish_name}`}
+                                            disabled={busyItemId === item.id}
+                                            onClick={() => {
+                                              if (item.quantity <= 1) {
+                                                setConfirmRemoveItem({
+                                                  id: item.id,
+                                                  name: item.dish_name,
+                                                })
+                                              } else {
+                                                void handleUpdateGroupItemQty(
+                                                  item.id,
+                                                  item.quantity - 1,
+                                                )
+                                              }
+                                            }}
+                                            className="flex h-7 w-7 items-center justify-center rounded-l-lg text-on-surface hover:bg-surface-oat disabled:opacity-50"
+                                          >
+                                            <HiMiniMinus className="h-3.5 w-3.5" />
+                                          </button>
+                                          <span className="w-6 text-center font-mono text-[12px] font-semibold tabular-nums">
+                                            {item.quantity}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            aria-label={`Increase quantity of ${item.dish_name}`}
+                                            disabled={busyItemId === item.id || item.quantity >= 20}
+                                            onClick={() =>
+                                              void handleUpdateGroupItemQty(
+                                                item.id,
+                                                item.quantity + 1,
+                                              )
+                                            }
+                                            className="flex h-7 w-7 items-center justify-center rounded-r-lg text-on-surface hover:bg-surface-oat disabled:opacity-50"
+                                          >
+                                            <HiMiniPlus className="h-3.5 w-3.5" />
+                                          </button>
+                                        </div>
+                                      )}
+                                      <span className="w-16 text-right font-mono text-[12.5px] tabular-nums text-on-surface">
                                         {formatINR(item.line_total)}
                                       </span>
-                                      {canDelete && (
+                                      {canEditItem && (
                                         <button
                                           type="button"
                                           aria-label={`Remove ${item.dish_name}`}

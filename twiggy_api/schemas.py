@@ -309,6 +309,12 @@ class AddGroupItemRequest(BaseModel):
     )
 
 
+class UpdateGroupItemQuantityRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    quantity: int = Field(ge=0, le=20, description="Set quantity to 0 to remove item.")
+
+
 class GroupOrderItemResponse(BaseModel):
     id: int
     member_user_id: str
